@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PAULSTRETCH · Deep Time Audio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@500;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+  :root{
+    --ink:#0a0918;
+    --mist:#171432;
+    --magenta:#ff3d81;
+    --violet:#8b5cff;
+    --cyan:#2de2ff;
+    --gold:#ffc857;
+    --text:#e9e6ff;
+    --dim:#8a85b8;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden}
+  body{
+    background:radial-gradient(120% 90% at 50% 0%, #1b1440 0%, var(--ink) 55%, #050410 100%);
+    color:var(--text);
+    font-family:'JetBrains Mono',monospace;
+    user-select:none;
+  }
+  #stage{position:fixed;inset:0;z-index:0;cursor:grab;width:100%;height:100%;display:block}
+  #stage.dragging{cursor:grabbing}
+
+  header{
+    position:fixed;top:0;left:0;right:0;z-index:5;
+    display:flex;align-items:baseline;justify-content:space-between;
+    padding:20px 26px 0;pointer-events:none;
+  }
+  h1{
+    font-family:'Syne',sans-serif;font-weight:800;font-size:clamp(20px,3.2vw,32px);
+    letter-spacing:.14em;
+    background:linear-gradient(90deg,var(--magenta),var(--violet) 40%,var(--cyan) 75%,var(--gold));
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  #status{font-size:11px;color:var(--dim);letter-spacing:.08em;text-transform:uppercase}
+
+  /* drop zone / intro */
+  #dropzone{
+    position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:18px;text-align:center;
+    background:rgba(6,5,16,.55);backdrop-filter:blur(6px);
+    transition:opacity .5s;padding:24px;
+  }
+  #dropzone.hidden{opacity:0;pointer-events:none}
+  #dropzone{overflow-y:auto}
+  #credits{max-width:600px;font-size:8px;line-height:1.7;color:var(--dim);text-align:center;
+    display:flex;flex-direction:column;gap:4px;padding:0 10px;margin-top:8px}
+  #credits strong{color:var(--text);font-weight:600;letter-spacing:.05em}
+  #credits a{color:var(--cyan);text-decoration:none}
+  #credits a:hover,#credits a:focus-visible{text-decoration:underline}
+  .credits-rule{width:72px;height:1px;margin:0 auto 8px;
+    background:linear-gradient(90deg,transparent,var(--violet),transparent)}
+  #dropzone .glyph{
+    width:120px;height:120px;border-radius:50%;
+    background:conic-gradient(from 210deg,var(--magenta),var(--violet),var(--cyan),var(--gold),var(--magenta));
+    filter:blur(1px) saturate(1.2);
+    animation:spin 14s linear infinite;
+    mask:radial-gradient(circle,transparent 40%,#000 41%);
+    -webkit-mask:radial-gradient(circle,transparent 40%,#000 41%);
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #dropzone h2{font-family:'Syne',sans-serif;font-weight:700;font-size:clamp(18px,2.6vw,26px);letter-spacing:.06em}
+  #dropzone p{color:var(--dim);font-size:12px;max-width:420px;line-height:1.7}
+  #pick{
+    margin-top:4px;font-family:'JetBrains Mono',monospace;font-weight:600;font-size:13px;
+    color:var(--ink);background:linear-gradient(90deg,var(--cyan),var(--gold));
+    border:none;border-radius:999px;padding:12px 26px;cursor:pointer;letter-spacing:.08em;
+  }
+  #pick:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+  #dropzone.armed{background:rgba(45,226,255,.10)}
+
+  /* console */
+  #console{
+    position:fixed;left:0;right:0;bottom:0;z-index:10;
+    padding:14px 22px 18px;display:flex;flex-direction:column;gap:12px;
+    background:linear-gradient(180deg,transparent, rgba(8,6,20,.88) 30%);
+  }
+  #timeline{
+    position:relative;height:64px;border-radius:12px;overflow:hidden;cursor:ew-resize;
+    background:rgba(23,20,50,.75);
+    border:1px solid rgba(139,92,255,.35);
+  }
+  #wave{position:absolute;inset:0;width:100%;height:100%}
+  #playhead{
+    position:absolute;top:0;bottom:0;width:2px;left:0;
+    background:linear-gradient(180deg,var(--gold),var(--magenta));
+    box-shadow:0 0 12px 2px rgba(255,200,87,.65);
+    pointer-events:none;
+  }
+  #timeclock{
+    position:absolute;top:6px;right:10px;font-size:10px;color:var(--dim);
+    pointer-events:none;letter-spacing:.06em;
+  }
+  #loopregion{position:absolute;top:0;bottom:0;background:rgba(45,226,255,.07);pointer-events:none}
+  #subticks{position:absolute;inset:0;pointer-events:none}
+  .subtick{position:absolute;top:22%;bottom:22%;width:1px;background:rgba(233,230,255,.22);pointer-events:none}
+  .seclabel{position:absolute;bottom:1px;font-size:8px;color:var(--dim);transform:translateX(-50%);pointer-events:none}
+  .loopmark{position:absolute;top:0;bottom:0;width:2px;pointer-events:none;z-index:2}
+  .loopmark::after{content:'';position:absolute;top:0;left:-4px;border:5px solid transparent}
+  #loopstart{background:var(--cyan);box-shadow:0 0 8px rgba(45,226,255,.7)}
+  #loopstart::after{border-top-color:var(--cyan)}
+  #loopend{background:var(--magenta);box-shadow:0 0 8px rgba(255,61,129,.7)}
+  #loopend::after{border-top-color:var(--magenta)}
+
+  #controls{display:flex;flex-wrap:wrap;align-items:center;gap:14px 22px}
+  .ctl{display:flex;flex-direction:column;gap:5px;min-width:150px;flex:1}
+  .ctl label{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);display:flex;justify-content:space-between}
+  .ctl label output{color:var(--cyan);font-weight:600}
+  input[type=range]{
+    -webkit-appearance:none;appearance:none;height:4px;border-radius:2px;width:100%;
+    background:linear-gradient(90deg,var(--magenta),var(--violet),var(--cyan));
+    cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:50%;
+    background:var(--gold);border:2px solid var(--ink);
+    box-shadow:0 0 10px rgba(255,200,87,.8);cursor:pointer;
+  }
+  input[type=range]::-moz-range-thumb{
+    width:14px;height:14px;border-radius:50%;background:var(--gold);
+    border:2px solid var(--ink);box-shadow:0 0 10px rgba(255,200,87,.8);cursor:pointer;
+  }
+  .btn{
+    font-family:'JetBrains Mono',monospace;font-weight:600;font-size:12px;letter-spacing:.1em;
+    padding:11px 20px;border-radius:10px;cursor:pointer;color:var(--text);
+    background:rgba(139,92,255,.16);border:1px solid rgba(139,92,255,.5);
+    transition:background .2s;
+  }
+  .btn:hover{background:rgba(139,92,255,.32)}
+  .btn.primary{
+    color:var(--ink);border:none;
+    background:linear-gradient(90deg,var(--magenta),var(--gold));
+    box-shadow:0 0 18px rgba(255,61,129,.4);
+  }
+  .btn[aria-pressed="true"]{background:rgba(45,226,255,.25);border-color:var(--cyan)}
+  select{
+    font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--text);
+    background:var(--mist);border:1px solid rgba(139,92,255,.5);border-radius:10px;
+    padding:10px 12px;cursor:pointer;
+  }
+  #hint{font-size:10px;color:var(--dim);letter-spacing:.05em}
+  /* spectrum FX panel */
+  #fxpanel{display:none;flex-wrap:wrap;gap:10px;max-height:36vh;overflow:auto;padding-right:4px}
+  #fxpanel.open{display:flex}
+  .fxcard{background:rgba(23,20,50,.7);border:1px solid rgba(139,92,255,.35);border-radius:12px;
+    padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:1;min-width:200px}
+  .fxhead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .fxname{font-size:10px;letter-spacing:.16em;color:var(--text)}
+  .btn.sm{padding:5px 10px;font-size:10px;border-radius:8px;letter-spacing:.08em}
+  .minirow{display:flex;gap:10px;justify-content:space-around;align-items:flex-end}
+  .mini{display:flex;flex-direction:column-reverse;align-items:center;gap:6px;flex:1;min-width:0}
+  .mini label{font-size:9px;color:var(--dim)}
+  .mini input[type=range]{
+    writing-mode:vertical-lr;direction:rtl;
+    width:4px;height:84px;
+    background:linear-gradient(180deg,var(--cyan),var(--violet),var(--magenta));
+  }
+  .fxcard .ctl{min-width:0}
+  .envcanvas{width:100%;height:88px;border-radius:8px;background:rgba(10,9,24,.65);cursor:crosshair;touch-action:none;display:block}
+  .axis{display:flex;justify-content:space-between;font-size:9px;color:var(--dim);letter-spacing:.04em;gap:6px}
+  .axis span:nth-child(2){text-align:center}
+  @media (max-width:640px){ .ctl{min-width:120px} #hint{display:none} }
+  @media (prefers-reduced-motion:reduce){ #dropzone .glyph{animation:none} }
+</style>
+</head>
+<body>
+
+<canvas id="stage"></canvas>
+
+<header>
+  <h1>PAULSTRETCH</h1>
+  <div id="status">awaiting sample</div>
+</header>
+
+<div id="dropzone">
+  <div class="glyph" aria-hidden="true"></div>
+  <h2>Stretch a sound into deep time</h2>
+  <p>Drop an audio file anywhere, or choose one below. Paulstretch smears its spectrum across minutes — scrub the terrain to wander through the frozen sound.</p>
+  <button id="pick">Choose audio file</button>
+  <input type="file" id="file" accept="audio/*" hidden>
+  <div id="credits">
+    <div class="credits-rule"></div>
+    <p><strong>Algorithm &amp; original software</strong> — Paulstretch (Paul's Extreme Sound Stretch), © 2006–2011 Paul Nasca · <a href="https://hypermammut.sourceforge.net/paulstretch/" target="_blank" rel="noopener">hypermammut.sourceforge.net/paulstretch</a> · GNU GPL v2</p>
+    <p><strong>Spectral DSP</strong> — pitch &amp; frequency shift, octave mixer, harmonics, spread, filter, compressor, free filter, stretch envelope &amp; binaural beats ported to JavaScript from ProcessedStretch.cpp, BinauralBeats.cpp and FreeEdit by Paul Nasca</p>
+    <p><strong>Hilbert transformer</strong> — allpass filter coefficients by Olli Niemitalo</p>
+    <p><strong>Source consulted</strong> — mirror at <a href="https://github.com/brianloveswords/paulstretch" target="_blank" rel="noopener">github.com/brianloveswords/paulstretch</a></p>
+    <p><strong>Libraries &amp; platform</strong> — three.js r128 (MIT License) · Web Audio API · WebGL</p>
+    <p><strong>Type</strong> — Syne &amp; JetBrains Mono via Google Fonts (SIL Open Font License)</p>
+    <p><strong>JavaScript port, interface &amp; 3D visualization</strong> — built with Claude by Anthropic · the ported DSP remains under GPL v2</p>
+  </div>
+</div>
+
+<div id="console" hidden>
+  <div id="timeline" title="Drag to scrub · drag the cyan/magenta handles to set the loop">
+    <canvas id="wave"></canvas>
+    <div id="loopregion"></div>
+    <div id="subticks"></div>
+    <div id="loopstart" class="loopmark"></div>
+    <div id="loopend" class="loopmark"></div>
+    <div id="playhead"></div>
+    <div id="timeclock">0:00 / 0:00</div>
+  </div>
+  <div id="controls">
+    <button class="btn primary" id="play" aria-pressed="false">▶ PLAY</button>
+    <div class="ctl">
+      <label>Stretch <output id="stretchVal">8.0×</output></label>
+      <input type="range" id="stretch" min="0" max="100" value="45" step="1" aria-label="Stretch amount">
+    </div>
+    <div class="ctl">
+      <label>Grain window <output id="winVal">8192</output></label>
+      <input type="range" id="winsize" min="0" max="3" value="2" step="1" aria-label="Window size">
+    </div>
+    <div class="ctl">
+      <label>Pitch <output id="pitchVal">0 st</output></label>
+      <input type="range" id="pitch" min="-36" max="36" value="0" step="1" aria-label="Pitch shift in semitones" title="Double-click to reset">
+    </div>
+    <div class="ctl">
+      <label>Volume <output id="volVal">80%</output></label>
+      <input type="range" id="vol" min="0" max="100" value="80" step="1" aria-label="Volume">
+    </div>
+    <div class="ctl">
+      <label>Loop xfade <output id="xfVal">0.5 s</output></label>
+      <input type="range" id="xfade" min="0" max="5000" value="500" step="50" aria-label="Loop crossfade time in milliseconds">
+    </div>
+    <button class="btn" id="loop" aria-pressed="true">LOOP</button>
+    <button class="btn" id="pingpong" aria-pressed="false">PING-PONG</button>
+    <button class="btn" id="revBtn" aria-pressed="false">REVERSE</button>
+    <button class="btn" id="fxbtn" aria-pressed="false">SPECTRUM FX</button>
+    <button class="btn" id="newfile">NEW SAMPLE</button>
+    <span id="hint">drag terrain to orbit · click terrain to jump · keys 1–9 jump to loop sections</span>
+  </div>
+  <div id="fxpanel">
+    <div class="fxcard">
+      <div class="fxhead"><span class="fxname">OCTAVE MIXER</span><button class="btn sm" id="octOn" aria-pressed="false">OFF</button></div>
+      <div class="minirow">
+        <div class="mini"><label>-2</label><input type="range" id="om2" min="0" max="100" value="0" aria-label="Two octaves down mix"></div>
+        <div class="mini"><label>-1</label><input type="range" id="om1" min="0" max="100" value="0" aria-label="Octave down mix"></div>
+        <div class="mini"><label>0</label><input type="range" id="o0" min="0" max="100" value="100" aria-label="Dry mix"></div>
+        <div class="mini"><label>+1</label><input type="range" id="o1" min="0" max="100" value="0" aria-label="Octave up mix"></div>
+        <div class="mini"><label>+1.5</label><input type="range" id="o15" min="0" max="100" value="0" aria-label="Third harmonic mix"></div>
+        <div class="mini"><label>+2</label><input type="range" id="o2" min="0" max="100" value="0" aria-label="Two octaves up mix"></div>
+      </div>
+    </div>
+    <div class="fxcard">
+      <div class="fxhead"><span class="fxname">FREQ SHIFT</span><button class="btn sm" id="fsOn" aria-pressed="false">OFF</button></div>
+      <div class="ctl"><label>Shift <output id="fsVal">0 Hz</output></label><input type="range" id="fsHz" min="-2000" max="2000" value="0" step="10" aria-label="Frequency shift in Hz"></div>
+    </div>
+    <div class="fxcard">
+      <div class="fxhead"><span class="fxname">FILTER</span><button class="btn sm" id="flOn" aria-pressed="false">OFF</button></div>
+      <div class="ctl"><label>Freq 1 <output id="flLoVal">20 Hz</output></label><input type="range" id="flLo" min="0" max="100" value="0" aria-label="Filter edge frequency 1"></div>
+      <div class="ctl"><label>Freq 2 <output id="flHiVal">20 kHz</output></label><input type="range" id="flHi" min="0" max="100" value="100" aria-label="Filter edge frequency 2"></div>
+      <div class="ctl"><label>High damp <output id="flDampVal">0%</output></label><input type="range" id="flDamp" min="0" max="100" value="0" aria-label="High frequency damping"></div>
+      <button class="btn sm" id="flStop" aria-pressed="false">BSTOP</button>
+    </div>
+    <div class="fxcard">
+      <div class="fxhead"><span class="fxname">HARMONICS</span><button class="btn sm" id="haOn" aria-pressed="false">OFF</button></div>
+      <div class="ctl"><label>Fundamental <output id="haFreqVal">440 Hz</output></label><input type="range" id="haFreq" min="0" max="100" value="71" aria-label="Harmonics fundamental frequency"></div>
+      <div class="ctl"><label>Count <output id="haNVal">10</output></label><input type="range" id="haN" min="1" max="32" value="10" aria-label="Number of harmonics"></div>
+      <div class="ctl"><label>Bandwidth <output id="haBwVal">25 ct</output></label><input type="range" id="haBw" min="1" max="300" value="25" aria-label="Harmonic bandwidth in cents"></div>
+      <button class="btn sm" id="haGauss" aria-pressed="true">GAUSS</button>
+    </div>
+    <div class="fxcard">
+      <div class="fxhead"><span class="fxname">SPREAD</span><button class="btn sm" id="spOn" aria-pressed="false">OFF</button></div>
+      <div class="ctl"><label>Bandwidth <output id="spVal">30%</output></label><input type="range" id="spBw" min="0" max="100" value="30" aria-label="Harmonic spread bandwidth"></div>
+    </div>
+    <div class="fxcard">
+      <div class="fxhead"><span class="fxname">COMPRESS</span><button class="btn sm" id="coOn" aria-pressed="false">OFF</button></div>
+      <div class="ctl"><label>Power <output id="coVal">0%</output></label><input type="range" id="coPow" min="0" max="100" value="0" aria-label="Spectral compressor power"></div>
+    </div>
+    <div class="fxcard" style="min-width:270px">
+      <div class="fxhead"><span class="fxname">FREE FILTER</span><button class="btn sm" id="ffOn" aria-pressed="false">OFF</button></div>
+      <canvas class="envcanvas" id="ffCanvas" aria-label="Free filter envelope: frequency vs gain"></canvas>
+      <div class="axis"><span>20 Hz</span><span>−60 to +15 dB · click adds · dbl-click removes</span><span>20 kHz</span></div>
+    </div>
+    <div class="fxcard" style="min-width:270px">
+      <div class="fxhead"><span class="fxname">STRETCH ENV</span><button class="btn sm" id="smOn" aria-pressed="false">OFF</button></div>
+      <canvas class="envcanvas" id="smCanvas" aria-label="Stretch multiplier envelope over sample position"></canvas>
+      <div class="axis"><span>start</span><span>×⅛ to ×8 stretch multiplier</span><span>end</span></div>
+    </div>
+    <div class="fxcard" style="min-width:270px">
+      <div class="fxhead"><span class="fxname">BINAURAL BEATS</span><button class="btn sm" id="bbOn" aria-pressed="false">OFF</button></div>
+      <canvas class="envcanvas" id="bbCanvas" aria-label="Binaural beat frequency envelope over sample position"></canvas>
+      <div class="axis"><span>start</span><span>0.1 to 30 Hz beat frequency · headphones</span><span>end</span></div>
+      <div class="ctl"><label>Mono blend <output id="bbMonoVal">50%</output></label><input type="range" id="bbMono" min="0" max="100" value="50" aria-label="Binaural mono blend"></div>
+      <button class="btn sm" id="bbRev" aria-pressed="false">REVERSE</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   FFT — iterative radix-2, in-place
+============================================================ */
+function makeFFT(n){
+  const levels = Math.log2(n)|0;
+  const cos = new Float32Array(n/2), sin = new Float32Array(n/2);
+  for(let i=0;i<n/2;i++){ cos[i]=Math.cos(2*Math.PI*i/n); sin[i]=Math.sin(2*Math.PI*i/n); }
+  const rev = new Uint32Array(n);
+  for(let i=0;i<n;i++){ let r=0; for(let j=0;j<levels;j++) r=(r<<1)|((i>>>j)&1); rev[i]=r; }
+  function transform(re,im,inverse){
+    for(let i=0;i<n;i++){ const j=rev[i]; if(j>i){ let t=re[i];re[i]=re[j];re[j]=t; t=im[i];im[i]=im[j];im[j]=t; } }
+    for(let size=2;size<=n;size*=2){
+      const half=size/2, step=n/size;
+      for(let i=0;i<n;i+=size){
+        for(let j=i,k=0;j<i+half;j++,k+=step){
+          const c=cos[k], s=inverse? -sin[k] : sin[k];
+          const l=j+half;
+          const tr =  re[l]*c + im[l]*s;
+          const ti = -re[l]*s + im[l]*c;
+          re[l]=re[j]-tr; im[l]=im[j]-ti;
+          re[j]+=tr;      im[j]+=ti;
+        }
+      }
+    }
+    if(inverse){ for(let i=0;i<n;i++){ re[i]/=n; im[i]/=n; } }
+  }
+  return transform;
+}
+
+/* ============================================================
+   HILBERT TRANSFORMER — allpass cascade, coefficients by
+   Olli Niemitalo (from BinauralBeats.cpp)
+============================================================ */
+function makeAP(a_){
+  let a=a_*a_, in1=0,in2=0,out1=0,out2=0;
+  return x=>{
+    const out=a*(x+out2)-in2;
+    in2=in1; in1=x; out2=out1; out1=out;
+    return out;
+  };
+}
+function makeHilbert(){
+  const coefl=[0.6923877778065,0.9360654322959,0.9882295226860,0.9987488452737];
+  const coefr=[0.4021921162426,0.8561710882420,0.9722909545651,0.9952884791278];
+  const apl=coefl.map(makeAP), apr=coefr.map(makeAP);
+  let oldl=0;
+  const out=[0,0];
+  return { process(x){
+    let o1=oldl, o2=x;
+    for(let i=0;i<4;i++){ o1=apl[i](o1); o2=apr[i](o2); }
+    oldl=x; out[0]=o1; out[1]=o2;
+    return out;
+  }};
+}
+
+/* ============================================================
+   ENVELOPE EDITOR — the FreeEdit curve UI:
+   click to add a point, drag to move, double-click to remove
+============================================================ */
+function makeEnvEditor(id,pts,cfg){
+  const c=document.getElementById(id), g=c.getContext('2d');
+  const dpr=Math.min(devicePixelRatio,2);
+  function draw(){
+    const W=c.width,H=c.height;
+    if(!W||!H)return;
+    g.clearRect(0,0,W,H);
+    g.strokeStyle='rgba(139,92,255,.22)'; g.lineWidth=1;
+    for(let k=1;k<4;k++){ g.beginPath(); g.moveTo(0,H*k/4); g.lineTo(W,H*k/4); g.stroke(); }
+    for(let k=1;k<6;k++){ g.beginPath(); g.moveTo(W*k/6,0); g.lineTo(W*k/6,H); g.stroke(); }
+    const grad=g.createLinearGradient(0,0,W,0);
+    grad.addColorStop(0,'#ff3d81'); grad.addColorStop(.5,'#8b5cff'); grad.addColorStop(1,'#2de2ff');
+    g.strokeStyle=grad; g.lineWidth=2*dpr;
+    g.beginPath();
+    for(let px=0;px<=W;px+=2){
+      const py=H*(1-engine.envLerp(pts,px/W));
+      px===0?g.moveTo(px,py):g.lineTo(px,py);
+    }
+    g.stroke();
+    g.fillStyle='#ffc857';
+    for(const p of pts){ g.beginPath(); g.arc(p.x*W,(1-p.y)*H,4*dpr,0,7); g.fill(); }
+  }
+  function size(){ c.width=c.clientWidth*dpr; c.height=c.clientHeight*dpr; draw(); }
+  const xy=ev=>{ const r=c.getBoundingClientRect(); return [(ev.clientX-r.left)*dpr,(ev.clientY-r.top)*dpr]; };
+  const hit=(mx,my)=>{
+    for(let i=0;i<pts.length;i++){
+      const dx=pts[i].x*c.width-mx, dy=(1-pts[i].y)*c.height-my;
+      if(dx*dx+dy*dy<Math.pow(12*dpr,2)) return i;
+    }
+    return -1;
+  };
+  let drag=-1;
+  const changed=()=>{ draw(); if(cfg.onchange)cfg.onchange(); };
+  const move=ev=>{
+    if(drag<0)return;
+    const [mx,my]=xy(ev), p=pts[drag];
+    p.y=Math.min(1,Math.max(0,1-my/c.height));
+    if(drag>0&&drag<pts.length-1){
+      p.x=Math.min(pts[drag+1].x-.002,Math.max(pts[drag-1].x+.002,mx/c.width));
+    }
+    changed();
+  };
+  c.addEventListener('pointerdown',ev=>{
+    ev.preventDefault();
+    const [mx,my]=xy(ev);
+    let i=hit(mx,my);
+    if(i<0&&pts.length<50){ // FREE_EDIT_MAX_POINTS
+      const nx=Math.min(.998,Math.max(.002,mx/c.width));
+      let ins=pts.length-1;
+      for(let k=1;k<pts.length;k++) if(pts[k].x>nx){ ins=k; break; }
+      pts.splice(ins,0,{x:nx,y:Math.min(1,Math.max(0,1-my/c.height))});
+      i=ins;
+    }
+    drag=i; c.setPointerCapture(ev.pointerId);
+    move(ev);
+  });
+  c.addEventListener('pointermove',move);
+  c.addEventListener('pointerup',()=>drag=-1);
+  c.addEventListener('dblclick',ev=>{
+    const [mx,my]=xy(ev), i=hit(mx,my);
+    if(i>0&&i<pts.length-1){ pts.splice(i,1); changed(); }
+  });
+  size();
+  if(window.ResizeObserver) new ResizeObserver(size).observe(c);
+  return {draw};
+}
+
+/* ============================================================
+   PAULSTRETCH ENGINE (real-time, scrubbable)
+   Per hop: window · FFT · keep magnitude · randomize phase ·
+   IFFT · window · 50% overlap-add. Position creeps by hop/stretch.
+============================================================ */
+const engine = {
+  ctx:null, node:null, gain:null, analyser:null,
+  src:null,            // [Float32Array,...] per channel
+  srcLen:0, sampleRate:44100, duration:0,
+  N:8192, half:4096, fft:null,
+  win:null, re:[], im:[], tail:[], queue:[], qRead:0,
+  pos:0, stretch:8, playing:false, loop:true, loopStart:0, loopEnd:1,
+  reverse:false, pingpong:false, bounce:1,
+  xfadeTime:.5, xf:{active:false,pos:0,dir:1,t:0,hops:1},
+  /* begin a loop-transition crossfade: a ghost read head continues past the
+     boundary in the old direction while the new position fades in */
+  startXfade(fromPos,dir){
+    if(this.xfadeTime<=0.001) return;
+    const hops=Math.max(1,Math.round(this.xfadeTime*this.sampleRate/this.half));
+    this.xf={active:true,pos:fromPos,dir,t:0,hops};
+  },
+  /* jump to the start of one of 9 equal sections between the loop markers (i = 0..8) */
+  jumpSection(i){
+    if(!this.src)return;
+    const s=this.loopStart, e=this.loopEnd;
+    this.pos=Math.min(.999,s+(e-s)*i/9)*this.srcLen;
+  },
+  /* PaulStretch spectral post-processing parameters (ProcessedStretch.cpp) */
+  fx:{
+    pitchShift:{enabled:false,cents:0},
+    freqShift:{enabled:false,Hz:0},
+    octave:{enabled:false,om2:0,om1:0,o0:1,o1:0,o15:0,o2:0},
+    harmonics:{enabled:false,freq:440,nharmonics:10,bandwidth:25,gauss:true},
+    spread:{enabled:false,bandwidth:.3},
+    filter:{enabled:false,low:20,high:20000,hdamp:0,stop:false},
+    compressor:{enabled:false,power:0},
+    freeFilter:{enabled:false,points:[{x:0,y:.8},{x:1,y:.8}]},          // y: -60..+15 dB
+    stretchMul:{enabled:false,points:[{x:0,y:.5},{x:1,y:.5}]},          // y: ×1/8..×8 (log)
+    binaural:{enabled:false,points:[{x:0,y:.5},{x:1,y:.5}],mono:.5,reverse:false} // y: 0.1..30 Hz (log)
+  },
+  /* shared piecewise-linear envelope evaluator (FreeEdit.get_value) */
+  envLerp(pts,x){
+    if(x<=pts[0].x) return pts[0].y;
+    for(let i=1;i<pts.length;i++){
+      if(x<=pts[i].x){
+        const a=pts[i-1], b=pts[i];
+        const t=(b.x-a.x)<1e-9?0:(x-a.x)/(b.x-a.x);
+        return a.y+(b.y-a.y)*t;
+      }
+    }
+    return pts[pts.length-1].y;
+  },
+  /* free filter: rebuild per-bin gain table from the envelope (update_free_filter) */
+  updateFreeFilter(){
+    const n=this.half, sr=this.sampleRate||44100;
+    if(!this.ffGain||this.ffGain.length<n+2) this.ffGain=new Float32Array(n+2);
+    const lmax=Math.log((sr/2)/20);
+    for(let i=0;i<=n;i++){
+      const f=i/n*(sr/2);
+      let x=f<=20?0:Math.log(f/20)/lmax; if(x>1)x=1;
+      const dB=-60+this.envLerp(this.fx.freeFilter.points,x)*75;
+      this.ffGain[i]=Math.pow(10,dB/20);
+    }
+  },
+  /* binaural beats post-processor (BinauralBeats.cpp): mono blend, then
+     Hilbert-based frequency shift, half down on left / half up on right */
+  doBinaural(L,R,n){
+    const p=this.fx.binaural, bb=this.bb, sr=this.ctx.sampleRate;
+    const mono=p.mono*0.5;
+    for(let i=0;i<n;i++){
+      const inl=L[i], inr=R[i];
+      L[i]=inl*(1-mono)+inr*mono;
+      R[i]=inr*(1-mono)+inl*mono;
+    }
+    let f=0.1*Math.pow(300,this.envLerp(p.points,this.pos/this.srcLen));
+    f*=0.5; // half down for left, half up for right
+    for(let i=0;i<n;i++){
+      bb.t=(bb.t+f/sr)%1;
+      const x=bb.t*2*Math.PI, c=Math.cos(x), s=Math.sin(x);
+      let h=bb.hl.process(L[i]);
+      let m1=h[0]*c, m2=h[1]*s;
+      const outl1=m1+m2, outl2=m1-m2;
+      h=bb.hr.process(R[i]);
+      m1=h[0]*c; m2=h[1]*s;
+      const outr1=m1-m2, outr2=m1+m2;
+      if(p.reverse){ L[i]=outl1; R[i]=outr1; }
+      else { L[i]=outl2; R[i]=outr2; }
+    }
+  },
+  setWindow(N){
+    this.N=N; this.half=N/2; this.fft=makeFFT(N);
+    this.win=new Float32Array(N);
+    for(let i=0;i<N;i++){ const x=2*i/(N-1)-1; this.win[i]=Math.pow(1-x*x,1.25); }
+    this.mags=new Float32Array(this.half+2);
+    this.infreq=new Float32Array(this.half+2);
+    this.sumf=new Float32Array(this.half+2);
+    this.tmp1=new Float32Array(this.half+2);
+    const ch=this.src?this.src.length:2;
+    this.re=[];this.im=[];this.tail=[];this.queue=[];this.qRead=0;
+    for(let c=0;c<ch;c++){
+      this.re.push(new Float32Array(N));
+      this.im.push(new Float32Array(N));
+      this.tail.push(new Float32Array(this.half));
+      this.queue.push(new Float32Array(0));
+    }
+  },
+  /* ---- ports of ProcessedStretch.cpp (Paul Nasca, GPL v2) ---- */
+  psPitch(f1,f2,rap){ // do_pitch_shift: integer bin remap, energy-preserving downward
+    const n=this.half; f2.fill(0);
+    if(rap<1){ for(let i=0;i<n;i++){ const i2=(i*rap)|0; if(i2>=n)break; f2[i2]+=f1[i]; } }
+    else { const inv=1/rap; for(let i=0;i<n;i++) f2[i]=f1[(i*inv)|0]; }
+  },
+  processSpectrum(freq){ // process_spectrum: modules in the original order
+    const fx=this.fx, n=this.half, sr=this.sampleRate;
+    const inf=this.infreq, tmp=this.tmp1, sum=this.sumf;
+    if(fx.harmonics.enabled){ // do_harmonics: gaussian comb at harmonics of a fundamental
+      inf.set(freq); tmp.fill(0);
+      const h=fx.harmonics, f0=Math.max(10,h.freq);
+      for(let nh=1;nh<=h.nharmonics;nh++){
+        const f=nh*f0; if(f>=sr/2)break;
+        const bwi=((Math.pow(2,h.bandwidth/1200)-1)*f)/(2*sr), fi=f/sr;
+        for(let i=1;i<n;i++){
+          const x=((i/n*0.5)-fi)/bwi, x2=x*x;
+          if(x2<=14.71280603) tmp[i]+=Math.exp(-x2);
+        }
+      }
+      let max=1e-8; for(let i=1;i<n;i++) if(tmp[i]>max)max=tmp[i];
+      for(let i=1;i<n;i++){ let a=tmp[i]/max; if(!h.gauss)a=(a<0.368?0:1); freq[i]=inf[i]*a; }
+    }
+    if(fx.freqShift.enabled&&fx.freqShift.Hz!==0){ // do_freq_shift: linear shift, dissonant
+      inf.set(freq); freq.fill(0);
+      const di=Math.round(fx.freqShift.Hz/(sr*0.5)*n);
+      for(let i=0;i<n;i++){ const i2=i+di; if(i2>0&&i2<n) freq[i2]=inf[i]; }
+    }
+    if(fx.pitchShift.enabled&&fx.pitchShift.cents!==0){ // do_pitch_shift
+      inf.set(freq);
+      this.psPitch(inf,freq,Math.pow(2,fx.pitchShift.cents/1200));
+    }
+    if(fx.octave.enabled){ // do_octave: -2/-1/0/+1/+1.5/+2 octave mixer
+      const o=fx.octave;
+      inf.set(freq); sum.fill(0);
+      const mix=(rap,amt)=>{ if(amt>1e-3){
+        if(rap===1){ for(let i=0;i<n;i++)sum[i]+=inf[i]*amt; }
+        else { this.psPitch(inf,tmp,rap); for(let i=0;i<n;i++)sum[i]+=tmp[i]*amt; }
+      }};
+      mix(.25,o.om2); mix(.5,o.om1); mix(1,o.o0); mix(2,o.o1); mix(3,o.o15); mix(4,o.o2);
+      let s=.01+o.om2+o.om1+o.o0+o.o1+o.o15+o.o2; if(s<.5)s=.5;
+      for(let i=0;i<n;i++) freq[i]=sum[i]/s;
+    }
+    if(fx.spread.enabled&&fx.spread.bandwidth>1e-3){ // do_spread: widen harmonics via log-spectrum smoothing
+      inf.set(freq);
+      const minf=20, maxf=.5*sr, lmin=Math.log(minf), lmax=Math.log(maxf);
+      for(let i=0;i<n;i++){
+        const x=Math.exp(lmin+(i/n)*(lmax-lmin))/maxf*n;
+        let x0=Math.floor(x); if(x0>=n)x0=n-1;
+        let x1=x0+1; if(x1>=n)x1=n-1;
+        const xp=x-x0;
+        tmp[i]=(x<n)? inf[x0]*(1-xp)+inf[x1]*xp : 0;
+      }
+      const passes=2, bw=fx.spread.bandwidth;
+      let a=1-Math.pow(2,-bw*bw*10); a=Math.pow(a,8192/n*passes);
+      for(let k=0;k<passes;k++){
+        tmp[0]=0; for(let i=1;i<n;i++) tmp[i]=tmp[i-1]*a+tmp[i]*(1-a);
+        tmp[n-1]=0; for(let i=n-2;i>0;i--) tmp[i]=tmp[i+1]*a+tmp[i]*(1-a);
+      }
+      freq[0]=0;
+      const lrat=Math.log(maxf/minf);
+      for(let i=1;i<n;i++){
+        const x=Math.log((i/n*maxf)/minf)/lrat*n;
+        let y=0;
+        if(x>0&&x<n){
+          let x0=Math.floor(x); if(x0>=n)x0=n-1;
+          let x1=x0+1; if(x1>=n)x1=n-1;
+          const xp=x-x0; y=tmp[x0]*(1-xp)+tmp[x1]*xp;
+        }
+        freq[i]=y;
+      }
+    }
+    if(fx.filter.enabled){ // do_filter: band pass/stop with high damping
+      inf.set(freq);
+      let lo=fx.filter.low, hi=fx.filter.high;
+      if(lo>hi){const t=lo;lo=hi;hi=t;}
+      const ilow=(lo/sr*n*2)|0, ihigh=(hi/sr*n*2)|0;
+      let dmp=1;
+      const dmprap=1-Math.pow(fx.filter.hdamp*0.5,4);
+      for(let i=0;i<n;i++){
+        let a=(i>=ilow&&i<ihigh)?1:0;
+        if(fx.filter.stop)a=1-a;
+        freq[i]=inf[i]*a*dmp;
+        dmp*=dmprap+1e-8;
+      }
+    }
+    if(fx.freeFilter.enabled){ // do_free_filter: envelope-drawn per-bin gain
+      if(!this.ffGain||this.ffGain.length<n+2) this.updateFreeFilter();
+      const g=this.ffGain;
+      for(let i=0;i<n;i++) freq[i]*=g[i];
+    }
+    if(fx.compressor.enabled&&fx.compressor.power>1e-3){ // do_compressor: spectral RMS leveling
+      let rms=0; for(let i=0;i<n;i++)rms+=freq[i]*freq[i];
+      rms=Math.sqrt(rms/n)*0.1; if(rms<1e-3)rms=1e-3;
+      const rap=Math.pow(rms,-fx.compressor.power);
+      for(let i=0;i<n;i++)freq[i]*=rap;
+    }
+  },
+  genHop(){
+    const {N,half,win,src}=this;
+    const base=Math.floor(this.pos);
+    const xf=this.xf;
+    let wNew=1, wOld=0, gbase=0;
+    if(xf.active){ // equal-power crossfade between the ghost and new read heads
+      const xw=Math.min(1,(xf.t+0.5)/xf.hops);
+      wNew=Math.sin(xw*Math.PI/2); wOld=Math.cos(xw*Math.PI/2);
+      gbase=Math.floor(xf.pos);
+    }
+    const out=[];
+    for(let c=0;c<src.length;c++){
+      const re=this.re[c], im=this.im[c], s=src[c];
+      if(xf.active){
+        for(let i=0;i<N;i++){
+          const p=base+i, q=gbase+i;
+          const v=(p>=0&&p<this.srcLen?s[p]:0)*wNew+(q>=0&&q<this.srcLen?s[q]:0)*wOld;
+          re[i]=v*win[i]; im[i]=0;
+        }
+      } else {
+        for(let i=0;i<N;i++){
+          const p=base+i;
+          re[i]=(p>=0&&p<this.srcLen? s[p]:0)*win[i];
+          im[i]=0;
+        }
+      }
+      this.fft(re,im,false);
+      // magnitude spectrum, positive frequencies only
+      const mags=this.mags;
+      for(let k=0;k<=half;k++) mags[k]=Math.hypot(re[k],im[k]);
+      mags[half+1]=0;
+      // PaulStretch post-processing chain, then phase randomization.
+      // Negative-frequency bins mirror as conjugates so the IFFT is a real signal.
+      this.processSpectrum(mags);
+      for(let k=0;k<=half;k++){
+        const ph=Math.random()*2*Math.PI;
+        re[k]=mags[k]*Math.cos(ph); im[k]=mags[k]*Math.sin(ph);
+      }
+      im[0]=0; im[half]=0;
+      for(let k=1;k<half;k++){ re[N-k]=re[k]; im[N-k]=-im[k]; }
+      this.fft(re,im,true);
+      const hop=new Float32Array(half);
+      const g=1.1; // makeup gain for double-window overlap
+      for(let i=0;i<half;i++) hop[i]=(this.tail[c][i]+re[i]*win[i])*g;
+      for(let i=0;i<half;i++) this.tail[c][i]=re[i+half]*win[i+half];
+      out.push(hop);
+    }
+    // append to queues
+    for(let c=0;c<src.length;c++){
+      const old=this.queue[c], keep=old.length-this.qRead;
+      const q=new Float32Array(keep+half);
+      q.set(old.subarray(this.qRead)); q.set(out[c],keep);
+      this.queue[c]=q;
+    }
+    this.qRead=0;
+    // advance source position (stretch × envelope), honoring playback direction
+    let st=this.stretch;
+    if(this.fx.stretchMul.enabled){
+      st*=Math.pow(8,2*this.envLerp(this.fx.stretchMul.points,this.pos/this.srcLen)-1);
+    }
+    const adv=half/Math.max(1e-3,st);
+    const dir=(this.reverse?-1:1)*(this.pingpong?this.bounce:1);
+    this.pos += dir*adv;
+    if(xf.active){ xf.pos+=xf.dir*adv; if(++xf.t>=xf.hops) xf.active=false; }
+    const startPos=this.loopStart*this.srcLen;
+    const endPos=Math.min(this.srcLen-1,this.loopEnd*this.srcLen);
+    if(dir>0 && this.pos>=endPos){
+      if(!this.loop){ this.pos=endPos; this.playing=false; ui.syncPlay(); }
+      else{
+        this.startXfade(this.pos,dir);
+        if(this.pingpong){ this.bounce*=-1; this.pos=endPos-(this.pos-endPos); }
+        else this.pos=startPos+(this.pos-endPos);
+      }
+    } else if(dir<0 && this.pos<=startPos){
+      if(!this.loop){ this.pos=startPos; this.playing=false; ui.syncPlay(); }
+      else{
+        this.startXfade(this.pos,dir);
+        if(this.pingpong){ this.bounce*=-1; this.pos=startPos+(startPos-this.pos); }
+        else this.pos=endPos-(startPos-this.pos);
+      }
+    }
+    this.pos=Math.max(0,Math.min(this.srcLen-1,this.pos));
+  },
+  process(e){
+    const outL=e.outputBuffer.getChannelData(0);
+    const outR=e.outputBuffer.numberOfChannels>1? e.outputBuffer.getChannelData(1):null;
+    if(!this.playing||!this.src){ outL.fill(0); if(outR)outR.fill(0); return; }
+    const n=outL.length; let wrote=0;
+    while(wrote<n){
+      if(this.queue[0].length-this.qRead<=0) this.genHop();
+      const avail=this.queue[0].length-this.qRead;
+      const take=Math.min(avail,n-wrote);
+      for(let i=0;i<take;i++){
+        const j=this.qRead+i;
+        const l=this.queue[0][j];
+        outL[wrote+i]=l;
+        if(outR) outR[wrote+i]=this.queue.length>1? this.queue[1][j]:l;
+      }
+      this.qRead+=take; wrote+=take;
+    }
+    if(this.fx.binaural.enabled&&outR&&this.bb) this.doBinaural(outL,outR,n);
+    for(let i=0;i<n;i++){ outL[i]=Math.tanh(outL[i]); if(outR)outR[i]=Math.tanh(outR[i]); } // soft clip
+  },
+  scrub(frac){
+    this.pos=Math.max(0,Math.min(.999,frac))*this.srcLen;
+  },
+  async load(arrayBuffer){
+    if(!this.ctx){
+      this.ctx=new (window.AudioContext||window.webkitAudioContext)();
+      this.node=this.ctx.createScriptProcessor(2048,0,2);
+      this.node.onaudioprocess=this.process.bind(this);
+      this.gain=this.ctx.createGain(); this.gain.gain.value=.8;
+      this.analyser=this.ctx.createAnalyser(); this.analyser.fftSize=256;
+      this.node.connect(this.gain); this.gain.connect(this.analyser); this.analyser.connect(this.ctx.destination);
+    }
+    const buf=await this.ctx.decodeAudioData(arrayBuffer);
+    const ch=Math.min(2,buf.numberOfChannels);
+    this.src=[]; for(let c=0;c<ch;c++) this.src.push(buf.getChannelData(c).slice());
+    this.srcLen=buf.length; this.sampleRate=buf.sampleRate; this.duration=buf.duration;
+    this.pos=0; this.setWindow(this.N);
+    this.updateFreeFilter();
+    if(!this.bb) this.bb={t:0,hl:makeHilbert(),hr:makeHilbert()};
+    return buf;
+  }
+};
+
+/* ============================================================
+   3D SPECTRAL TERRAIN
+============================================================ */
+const viz = {
+  renderer:null, scene:null, camera:null, terrain:null, beam:null, stars:null,
+  yaw:.0, pitch:.42, dist:34, fitDist:34, target:null,
+  W:26, D:14, cols:400, rows:176, raycaster:null, mouse:null, freqData:null,
+  init(){
+    const c=document.getElementById('stage');
+    this.renderer=new THREE.WebGLRenderer({canvas:c,antialias:true,alpha:true});
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+    this.scene=new THREE.Scene();
+    this.scene.fog=new THREE.FogExp2(0x0a0918,.006);
+    this.camera=new THREE.PerspectiveCamera(50,1,.1,300);
+    const amb=new THREE.AmbientLight(0x8b5cff,.5); this.scene.add(amb);
+    const key=new THREE.PointLight(0xff3d81,1.2,120); key.position.set(-18,20,12); this.scene.add(key);
+    const rim=new THREE.PointLight(0x2de2ff,1.2,120); rim.position.set(20,16,-14); this.scene.add(rim);
+    // starfield
+    const sg=new THREE.BufferGeometry(); const pts=new Float32Array(600*3);
+    for(let i=0;i<600;i++){ pts[i*3]=(Math.random()-.5)*180; pts[i*3+1]=(Math.random()-.4)*120; pts[i*3+2]=(Math.random()-.5)*180; }
+    sg.setAttribute('position',new THREE.BufferAttribute(pts,3));
+    this.stars=new THREE.Points(sg,new THREE.PointsMaterial({color:0x8a85b8,size:.22,transparent:true,opacity:.7}));
+    this.scene.add(this.stars);
+    this.raycaster=new THREE.Raycaster(); this.mouse=new THREE.Vector2();
+    this.target=new THREE.Vector3(0,2.4,0);
+    this.freqData=new Uint8Array(128);
+    this.resize(); addEventListener('resize',()=>this.resize());
+    this.bindInput(c);
+    this.animate();
+  },
+  resize(){
+    this.renderer.setSize(innerWidth,innerHeight,true);
+    this.camera.aspect=innerWidth/innerHeight;
+    this.applyViewShift();
+  },
+  /* raise the framed scene ~15% of the viewport height */
+  applyViewShift(){
+    this.camera.setViewOffset(innerWidth,innerHeight,0,innerHeight*.15,innerWidth,innerHeight);
+    this.camera.updateProjectionMatrix();
+  },
+  /* auto-center + auto-fit: aim at the mesh's true bounding center so it sits
+     at the exact center of the window, and back off just far enough that the
+     whole object fits the viewport */
+  fitCamera(){
+    this.applyViewShift();
+    if(!this.terrain) return;
+    const box=new THREE.Box3().setFromObject(this.terrain);
+    const sphere=box.getBoundingSphere(new THREE.Sphere());
+    this.target.copy(box.getCenter(new THREE.Vector3()));
+    const fovV=this.camera.fov*Math.PI/180;
+    const tanV=Math.tan(fovV/2);
+    const tanH=tanV*this.camera.aspect;
+    const d=Math.max(sphere.radius/tanV, sphere.radius/tanH)*1.15;
+    this.fitDist=d; this.dist=d;
+    this.camera.updateProjectionMatrix();
+  },
+  /* build terrain from source audio: cols time-slices × rows log-freq bins */
+  build(mono,sr){
+    if(this.terrain){ this.scene.remove(this.terrain); this.terrain.geometry.dispose(); this.terrain.material.dispose(); }
+    if(this.beam){ this.scene.remove(this.beam); }
+    const {cols,rows,W,D}=this;
+    const fftN=4096, fft=makeFFT(fftN);
+    const re=new Float32Array(fftN), im=new Float32Array(fftN);
+    const hann=new Float32Array(fftN);
+    for(let i=0;i<fftN;i++) hann[i]=.5-.5*Math.cos(2*Math.PI*i/fftN);
+    const heights=new Float32Array(cols*rows); let peak=1e-9;
+    for(let t=0;t<cols;t++){
+      const start=Math.floor(t/(cols-1)*(mono.length-fftN));
+      for(let i=0;i<fftN;i++){ re[i]=(mono[start+i]||0)*hann[i]; im[i]=0; }
+      fft(re,im,false);
+      for(let r=0;r<rows;r++){
+        // log-spaced bin bands from ~40Hz to Nyquist
+        const f0=Math.pow(fftN/2, r/rows), f1=Math.pow(fftN/2,(r+1)/rows);
+        let sum=0,cnt=0;
+        for(let k=Math.max(1,Math.floor(f0));k<Math.max(2,Math.ceil(f1));k++){ sum+=Math.hypot(re[k],im[k]); cnt++; }
+        const v=Math.log10(1+(cnt?sum/cnt:0)*8);
+        heights[t*rows+r]=v; if(v>peak)peak=v;
+      }
+    }
+    const geo=new THREE.PlaneGeometry(W,D,cols-1,rows-1);
+    geo.rotateX(-Math.PI/2);
+    const posAttr=geo.attributes.position;
+    const colors=new Float32Array(posAttr.count*3);
+    const cMag=new THREE.Color(0xff3d81), cVio=new THREE.Color(0x8b5cff),
+          cCyn=new THREE.Color(0x2de2ff), cGld=new THREE.Color(0xffc857), tmp=new THREE.Color();
+    for(let i=0;i<posAttr.count;i++){
+      const ix=i%cols, iz=Math.floor(i/cols);
+      const h=heights[ix*rows+(rows-1-iz)]/peak;
+      posAttr.setY(i,h*5.2);
+      // color: base hue drifts along time axis, brightness with height
+      const u=ix/(cols-1);
+      if(u<.34) tmp.copy(cMag).lerp(cVio,u/.34);
+      else if(u<.67) tmp.copy(cVio).lerp(cCyn,(u-.34)/.33);
+      else tmp.copy(cCyn).lerp(cGld,(u-.67)/.33);
+      tmp.lerp(new THREE.Color(0xffffff),Math.pow(h,2)*.55);
+      tmp.multiplyScalar(.25+.85*h);
+      colors[i*3]=tmp.r; colors[i*3+1]=tmp.g; colors[i*3+2]=tmp.b;
+    }
+    geo.setAttribute('color',new THREE.BufferAttribute(colors,3));
+    geo.computeVertexNormals();
+    const mat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.45,metalness:.25,side:THREE.DoubleSide,flatShading:false,transparent:true,opacity:.5,depthWrite:false});
+    this.terrain=new THREE.Mesh(geo,mat);
+    this.scene.add(this.terrain);
+    // wireframe ghost
+    const wire=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0x2de2ff,wireframe:true,transparent:true,opacity:.1}));
+    this.terrain.add(wire);
+    // playhead: glowing grid plane sweeping across the time axis
+    const gridD=D+2, gridH=7.5, cellsZ=12, cellsY=8;
+    const lpts=[];
+    for(let i=0;i<=cellsZ;i++){ const z=-gridD/2+i*gridD/cellsZ; lpts.push(0,0,z, 0,gridH,z); }
+    for(let j=0;j<=cellsY;j++){ const y=j*gridH/cellsY; lpts.push(0,y,-gridD/2, 0,y,gridD/2); }
+    const lg=new THREE.BufferGeometry();
+    lg.setAttribute('position',new THREE.Float32BufferAttribute(lpts,3));
+    this.beamMat=new THREE.LineBasicMaterial({color:0xffc857,transparent:true,opacity:.3,blending:THREE.AdditiveBlending,depthWrite:false});
+    const gridLines=new THREE.LineSegments(lg,this.beamMat);
+    this.beamFill=new THREE.Mesh(new THREE.PlaneGeometry(gridD,gridH).rotateY(Math.PI/2),
+      new THREE.MeshBasicMaterial({color:0xff3d81,transparent:true,opacity:.04,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide}));
+    this.beamFill.position.y=gridH/2;
+    this.beam=new THREE.Group();
+    this.beam.add(gridLines); this.beam.add(this.beamFill);
+    this.scene.add(this.beam);
+    this.fitCamera();
+  },
+  bindInput(c){
+    let down=false,px=0,py=0,moved=0;
+    c.addEventListener('pointerdown',e=>{down=true;moved=0;px=e.clientX;py=e.clientY;c.classList.add('dragging');c.setPointerCapture(e.pointerId);});
+    c.addEventListener('pointermove',e=>{
+      if(!down)return;
+      const dx=e.clientX-px, dy=e.clientY-py; moved+=Math.abs(dx)+Math.abs(dy);
+      this.yaw+=dx*.005; this.pitch=Math.max(.08,Math.min(1.35,this.pitch+dy*.004));
+      px=e.clientX;py=e.clientY;
+    });
+    c.addEventListener('pointerup',e=>{
+      c.classList.remove('dragging');
+      if(down&&moved<6&&this.terrain){ // treat as click → jump playhead
+        this.mouse.x=(e.clientX/innerWidth)*2-1; this.mouse.y=-(e.clientY/innerHeight)*2+1;
+        this.raycaster.setFromCamera(this.mouse,this.camera);
+        const hit=this.raycaster.intersectObject(this.terrain,false)[0];
+        if(hit){ engine.scrub((hit.point.x+this.W/2)/this.W); }
+      }
+      down=false;
+    });
+    c.addEventListener('wheel',e=>{e.preventDefault();this.dist=Math.max(this.fitDist*.35,Math.min(this.fitDist*2.5,this.dist+e.deltaY*.02));},{passive:false});
+  },
+  animate(){
+    requestAnimationFrame(()=>this.animate());
+    const cx=Math.sin(this.yaw)*Math.cos(this.pitch)*this.dist;
+    const cz=Math.cos(this.yaw)*Math.cos(this.pitch)*this.dist;
+    const cy=Math.sin(this.pitch)*this.dist;
+    this.camera.position.set(this.target.x+cx,this.target.y+cy,this.target.z+cz);
+    this.camera.lookAt(this.target);
+    if(this.beam && engine.srcLen){
+      const f=engine.pos/engine.srcLen;
+      this.beam.position.x=-this.W/2+f*this.W;
+      let pulse=1;
+      if(engine.analyser){ engine.analyser.getByteFrequencyData(this.freqData);
+        let s=0; for(let i=0;i<32;i++)s+=this.freqData[i];
+        pulse=1+(s/32/255)*1.4;
+      }
+      const base=engine.playing? .28:.14;
+      this.beamMat.opacity=Math.min(.7,base*pulse);
+      this.beamFill.material.opacity=Math.min(.1,.035*pulse);
+    }
+    if(this.stars) this.stars.rotation.y+=.0002;
+    this.renderer.render(this.scene,this.camera);
+  }
+};
+
+/* ============================================================
+   UI
+============================================================ */
+const ui = {
+  els:{},
+  init(){
+    const $=id=>document.getElementById(id);
+    this.els={drop:$('dropzone'),pick:$('pick'),file:$('file'),console:$('console'),
+      status:$('status'),play:$('play'),stretch:$('stretch'),stretchVal:$('stretchVal'),
+      winsize:$('winsize'),winVal:$('winVal'),vol:$('vol'),volVal:$('volVal'),
+      pitch:$('pitch'),pitchVal:$('pitchVal'),
+      loop:$('loop'),newfile:$('newfile'),timeline:$('timeline'),wave:$('wave'),
+      playhead:$('playhead'),clock:$('timeclock'),
+      loopstart:$('loopstart'),loopend:$('loopend'),loopregion:$('loopregion'),subticks:$('subticks')};
+    const e=this.els;
+    e.pick.onclick=()=>e.file.click();
+    e.file.onchange=()=>{ if(e.file.files[0]) this.loadFile(e.file.files[0]); };
+    ['dragover','dragenter'].forEach(ev=>document.addEventListener(ev,x=>{x.preventDefault();e.drop.classList.remove('hidden');e.drop.classList.add('armed');}));
+    document.addEventListener('dragleave',x=>{ if(!x.relatedTarget) e.drop.classList.remove('armed'); });
+    document.addEventListener('drop',x=>{
+      x.preventDefault(); e.drop.classList.remove('armed');
+      const f=x.dataTransfer.files[0];
+      if(f) this.loadFile(f); else if(engine.src) e.drop.classList.add('hidden');
+    });
+    e.play.onclick=async()=>{
+      if(!engine.src)return;
+      if(engine.ctx.state==='suspended') await engine.ctx.resume();
+      engine.playing=!engine.playing; this.syncPlay();
+    };
+    e.stretch.oninput=()=>{ engine.stretch=this.stretchFromSlider(+e.stretch.value); e.stretchVal.textContent=engine.stretch.toFixed(1)+'×'; };
+    e.winsize.oninput=()=>{ const N=[2048,4096,8192,16384][+e.winsize.value]; engine.setWindow(N); e.winVal.textContent=N; };
+    const setPitch=st=>{
+      engine.fx.pitchShift.cents=st*100;
+      engine.fx.pitchShift.enabled=(st!==0);
+      const oct=st/12;
+      e.pitchVal.textContent= st===0 ? '0 st'
+        : (st>0?'+':'')+st+' st'+(st%12===0?' ('+(oct>0?'+':'')+oct+' oct)':'');
+    };
+    e.pitch.oninput=()=>setPitch(+e.pitch.value);
+    e.pitch.ondblclick=()=>{ e.pitch.value=0; setPitch(0); };
+    this.wireFx();
+    e.vol.oninput=()=>{ if(engine.gain)engine.gain.gain.value=+e.vol.value/100; e.volVal.textContent=e.vol.value+'%'; };
+    e.loop.onclick=()=>{ engine.loop=!engine.loop; e.loop.setAttribute('aria-pressed',engine.loop); };
+    e.pingpong=document.getElementById('pingpong');
+    e.revBtn=document.getElementById('revBtn');
+    e.xfade=document.getElementById('xfade');
+    e.xfVal=document.getElementById('xfVal');
+    e.pingpong.onclick=()=>{
+      engine.pingpong=!engine.pingpong; engine.bounce=1;
+      e.pingpong.setAttribute('aria-pressed',engine.pingpong);
+      if(engine.pingpong&&!engine.loop) e.loop.click(); // ping-pong implies looping
+    };
+    e.revBtn.onclick=()=>{ engine.reverse=!engine.reverse; e.revBtn.setAttribute('aria-pressed',engine.reverse); };
+    e.xfade.oninput=()=>{
+      const ms=+e.xfade.value;
+      engine.xfadeTime=ms/1000;
+      e.xfVal.textContent= ms>=1000 ? (ms/1000).toFixed(1)+' s' : ms+' ms';
+    };
+    e.newfile.onclick=()=>{ engine.playing=false; this.syncPlay(); e.drop.classList.remove('hidden'); };
+    // timeline: scrub, loop-marker dragging, 9-section subdivisions
+    this.ticks=[]; this.labels=[];
+    for(let i=1;i<9;i++){ const t=document.createElement('div'); t.className='subtick'; e.subticks.appendChild(t); this.ticks.push(t); }
+    for(let i=0;i<9;i++){ const l=document.createElement('span'); l.className='seclabel'; l.textContent=i+1; e.subticks.appendChild(l); this.labels.push(l); }
+    this.updateLoopUI();
+    let scrubbing=false, dragMark=null;
+    const fracFromX=x=>{
+      const r=e.timeline.getBoundingClientRect();
+      return Math.min(1,Math.max(0,(x-r.left)/r.width));
+    };
+    e.timeline.addEventListener('pointerdown',x=>{
+      const f=fracFromX(x.clientX);
+      const tol=9/e.timeline.getBoundingClientRect().width;
+      if(Math.abs(f-engine.loopStart)<tol) dragMark='start';
+      else if(Math.abs(f-engine.loopEnd)<tol) dragMark='end';
+      else { scrubbing=true; engine.scrub(f); }
+      e.timeline.setPointerCapture(x.pointerId);
+    });
+    e.timeline.addEventListener('pointermove',x=>{
+      if(dragMark){
+        const f=fracFromX(x.clientX);
+        if(dragMark==='start') engine.loopStart=Math.max(0,Math.min(engine.loopEnd-.02,f));
+        else engine.loopEnd=Math.min(1,Math.max(engine.loopStart+.02,f));
+        this.updateLoopUI();
+      }
+      else if(scrubbing) engine.scrub(fracFromX(x.clientX));
+    });
+    e.timeline.addEventListener('pointerup',()=>{scrubbing=false;dragMark=null;});
+    document.addEventListener('keydown',k=>{
+      if(document.activeElement.tagName==='INPUT')return;
+      if(k.code==='Space'&&engine.src&&!k.repeat){k.preventDefault();e.play.click();}
+      if(k.code==='ArrowLeft')engine.scrub(engine.pos/engine.srcLen-.02);
+      if(k.code==='ArrowRight')engine.scrub(engine.pos/engine.srcLen+.02);
+      const d=+k.key;
+      if(d>=1&&d<=9&&engine.src&&!k.metaKey&&!k.ctrlKey&&!k.altKey) engine.jumpSection(d-1);
+    });
+    engine.stretch=this.stretchFromSlider(45);
+    e.stretchVal.textContent=engine.stretch.toFixed(1)+'×';
+    setInterval(()=>this.tick(),90);
+  },
+  stretchFromSlider(v){ return +(Math.pow(10, v/100*Math.log10(60)).toFixed(1)); }, // 1×..60× log
+  wireFx(){
+    const $=id=>document.getElementById(id);
+    const fx=engine.fx;
+    $('fxbtn').onclick=()=>{
+      const p=$('fxpanel'), open=p.classList.toggle('open');
+      $('fxbtn').setAttribute('aria-pressed',open);
+    };
+    const onBtn=(id,obj)=>{ const b=$(id); b.onclick=()=>{
+      obj.enabled=!obj.enabled;
+      b.setAttribute('aria-pressed',obj.enabled); b.textContent=obj.enabled?'ON':'OFF';
+    };};
+    onBtn('octOn',fx.octave); onBtn('fsOn',fx.freqShift); onBtn('flOn',fx.filter);
+    onBtn('haOn',fx.harmonics); onBtn('spOn',fx.spread); onBtn('coOn',fx.compressor);
+    onBtn('ffOn',fx.freeFilter); onBtn('smOn',fx.stretchMul); onBtn('bbOn',fx.binaural);
+    makeEnvEditor('ffCanvas',fx.freeFilter.points,{onchange:()=>engine.updateFreeFilter()});
+    makeEnvEditor('smCanvas',fx.stretchMul.points,{});
+    makeEnvEditor('bbCanvas',fx.binaural.points,{});
+    const tg=(id,obj,key)=>{ const b=$(id); b.onclick=()=>{
+      obj[key]=!obj[key]; b.setAttribute('aria-pressed',obj[key]);
+    };};
+    tg('flStop',fx.filter,'stop'); tg('haGauss',fx.harmonics,'gauss');
+    const bind=(id,fn)=>{ const s=$(id); s.oninput=()=>fn(+s.value); fn(+s.value); };
+    bind('om2',v=>fx.octave.om2=v/100); bind('om1',v=>fx.octave.om1=v/100);
+    bind('o0',v=>fx.octave.o0=v/100);  bind('o1',v=>fx.octave.o1=v/100);
+    bind('o15',v=>fx.octave.o15=v/100); bind('o2',v=>fx.octave.o2=v/100);
+    bind('fsHz',v=>{ fx.freqShift.Hz=v; $('fsVal').textContent=(v>0?'+':'')+v+' Hz'; });
+    const logf=v=>Math.round(20*Math.pow(1000,v/100));
+    const fmtHz=h=>h>=1000?((h/1000).toFixed(1).replace(/\.0$/,''))+' kHz':h+' Hz';
+    bind('flLo',v=>{ fx.filter.low=logf(v); $('flLoVal').textContent=fmtHz(logf(v)); });
+    bind('flHi',v=>{ fx.filter.high=logf(v); $('flHiVal').textContent=fmtHz(logf(v)); });
+    bind('flDamp',v=>{ fx.filter.hdamp=v/100; $('flDampVal').textContent=v+'%'; });
+    bind('haFreq',v=>{ const f=Math.round(10*Math.pow(200,v/100)); fx.harmonics.freq=f; $('haFreqVal').textContent=f+' Hz'; });
+    bind('haN',v=>{ fx.harmonics.nharmonics=v; $('haNVal').textContent=v; });
+    bind('haBw',v=>{ fx.harmonics.bandwidth=v; $('haBwVal').textContent=v+' ct'; });
+    bind('spBw',v=>{ fx.spread.bandwidth=v/100; $('spVal').textContent=v+'%'; });
+    bind('coPow',v=>{ fx.compressor.power=v/100; $('coVal').textContent=v+'%'; });
+    bind('bbMono',v=>{ fx.binaural.mono=v/100; $('bbMonoVal').textContent=v+'%'; });
+    tg('bbRev',fx.binaural,'reverse');
+  },
+  async loadFile(f){
+    const e=this.els;
+    e.status.textContent='decoding · '+f.name;
+    try{
+      const buf=await engine.load(await f.arrayBuffer());
+      // mono mix for visuals
+      const mono=new Float32Array(buf.length);
+      for(let c=0;c<Math.min(2,buf.numberOfChannels);c++){
+        const d=buf.getChannelData(c);
+        for(let i=0;i<buf.length;i++) mono[i]+=d[i]/Math.min(2,buf.numberOfChannels);
+      }
+      viz.build(mono,buf.sampleRate);
+      this.drawWave(mono);
+      e.drop.classList.add('hidden');
+      e.console.hidden=false;
+      viz.fitCamera(); // console is now visible — refit with its real height
+      e.status.textContent=f.name+' · '+buf.sampleRate+'Hz · '+this.fmt(buf.duration);
+      engine.playing=true; this.syncPlay();
+      if(engine.ctx.state==='suspended') await engine.ctx.resume();
+    }catch(err){
+      e.status.textContent='could not decode that file — try WAV, MP3, OGG, or FLAC';
+      console.error(err);
+    }
+  },
+  drawWave(mono){
+    const c=this.els.wave, dpr=Math.min(devicePixelRatio,2);
+    c.width=c.clientWidth*dpr; c.height=c.clientHeight*dpr;
+    const g=c.getContext('2d'), W=c.width, H=c.height;
+    const grad=g.createLinearGradient(0,0,W,0);
+    grad.addColorStop(0,'#ff3d81');grad.addColorStop(.4,'#8b5cff');grad.addColorStop(.75,'#2de2ff');grad.addColorStop(1,'#ffc857');
+    g.fillStyle=grad; g.globalAlpha=.9;
+    const bars=Math.floor(W/(3*dpr));
+    const per=Math.floor(mono.length/bars);
+    for(let b=0;b<bars;b++){
+      let p=0; const s=b*per;
+      for(let i=0;i<per;i+=16){ const v=Math.abs(mono[s+i]); if(v>p)p=v; }
+      const h=Math.max(2,Math.pow(p,.7)*H*.92);
+      g.fillRect(b*3*dpr,(H-h)/2,2*dpr,h);
+    }
+  },
+  syncPlay(){
+    this.els.play.textContent=engine.playing?'❚❚ HOLD':'▶ PLAY';
+    this.els.play.setAttribute('aria-pressed',engine.playing);
+  },
+  fmt(s){ s=Math.max(0,s); const m=Math.floor(s/60); return m+':'+String(Math.floor(s%60)).padStart(2,'0'); },
+  updateLoopUI(){
+    const e=this.els, s=engine.loopStart, en=engine.loopEnd;
+    e.loopstart.style.left=(s*100)+'%';
+    e.loopend.style.left=(en*100)+'%';
+    e.loopregion.style.left=(s*100)+'%';
+    e.loopregion.style.width=((en-s)*100)+'%';
+    for(let i=1;i<9;i++) this.ticks[i-1].style.left=((s+(en-s)*i/9)*100)+'%';
+    for(let i=0;i<9;i++) this.labels[i].style.left=((s+(en-s)*(i+.5)/9)*100)+'%';
+  },
+  tick(){
+    if(!engine.src)return;
+    const f=engine.pos/engine.srcLen;
+    this.els.playhead.style.left=(f*100)+'%';
+    const outDur=engine.duration*engine.stretch;
+    this.els.clock.textContent=this.fmt(engine.duration*f)+' / '+this.fmt(engine.duration)+'  ·  stretched '+this.fmt(outDur);
+  }
+};
+
+viz.init();
+ui.init();
+</script>
+</body>
+</html>
