@@ -241,6 +241,19 @@
     <button class="btn" id="pingpong" aria-pressed="false">PING-PONG</button>
     <button class="btn" id="revBtn" aria-pressed="false">REVERSE</button>
     <button class="btn" id="fxbtn" aria-pressed="false">SPECTRUM FX</button>
+    <select id="bitDepth" aria-label="Export bit depth" title="Export bit depth">
+      <option value="24" selected>24-bit</option>
+      <option value="16">16-bit</option>
+    </select>
+    <select id="ppLoops" aria-label="Ping-pong passes to export" title="Passes to render when ping-pong is on">
+      <option value="1">pp ×1</option>
+      <option value="2" selected>pp ×2</option>
+      <option value="3">pp ×3</option>
+      <option value="4">pp ×4</option>
+      <option value="6">pp ×6</option>
+      <option value="8">pp ×8</option>
+    </select>
+    <button class="btn" id="exportBtn">EXPORT WAV</button>
     <button class="btn" id="newfile">NEW SAMPLE</button>
     <span id="hint">drag terrain to orbit · click terrain to jump · keys 1–9 jump to loop sections</span>
   </div>
@@ -430,6 +443,33 @@ function makeEnvEditor(id,pts,cfg){
 }
 
 /* ============================================================
+   WAV ENCODER — 16/24-bit PCM, soft-clipped to match live playback
+============================================================ */
+function encodeWav(channels,sr,bits){
+  bits=bits===16?16:24;
+  const ch=channels.length, n=channels[0].length, bps=bits/8;
+  const blockAlign=ch*bps, bytes=44+n*blockAlign;
+  const buf=new ArrayBuffer(bytes), v=new DataView(buf);
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  w(0,'RIFF'); v.setUint32(4,bytes-8,true); w(8,'WAVE');
+  w(12,'fmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,ch,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr*blockAlign,true); v.setUint16(32,blockAlign,true); v.setUint16(34,bits,true);
+  w(36,'data'); v.setUint32(40,n*blockAlign,true);
+  let o=44;
+  for(let i=0;i<n;i++)for(let c=0;c<ch;c++){
+    const s=Math.max(-1,Math.min(1,Math.tanh(channels[c][i])));
+    if(bits===16){
+      v.setInt16(o, s<0? s*32768 : s*32767, true); o+=2;
+    } else {
+      let x=Math.round(s<0? s*8388608 : s*8388607);
+      if(x<0) x+=16777216;
+      v.setUint8(o,x&255); v.setUint8(o+1,(x>>8)&255); v.setUint8(o+2,(x>>16)&255); o+=3;
+    }
+  }
+  return buf;
+}
+
+/* ============================================================
    DEMO SOUND — synthesized at load time (no embedded file):
    a detuned drone, a cascade of inharmonic bells, and a
    noise swell. Harmonically rich on purpose — ideal stretch food.
@@ -497,7 +537,7 @@ const engine = {
   },
   /* jump to the start of one of 9 equal sections between the loop markers (i = 0..8) */
   jumpSection(i){
-    if(!this.src)return;
+    if(!this.src||this.rendering)return;
     const s=this.loopStart, e=this.loopEnd;
     this.pos=Math.min(.999,s+(e-s)*i/9)*this.srcLen;
   },
@@ -782,7 +822,84 @@ const engine = {
     for(let i=0;i<n;i++){ outL[i]=Math.tanh(outL[i]); if(outR)outR[i]=Math.tanh(outR[i]); } // soft clip
   },
   scrub(frac){
+    if(this.rendering)return;
     this.pos=Math.max(0,Math.min(.999,frac))*this.srcLen;
+  },
+  /* render one pass through the loop region offline with the current settings.
+     Saves and restores all live state, yields to the UI between chunks. */
+  async renderOffline(progress,loops){
+    if(!this.src) throw new Error('no sample loaded');
+    this.rendering=true;
+    const save={
+      pos:this.pos, bounce:this.bounce, loop:this.loop, xf:this.xf,
+      tails:this.tail.map(t=>t.slice()),
+      queues:this.queue, qRead:this.qRead, bb:this.bb
+    };
+    try{
+      const pp=this.pingpong;
+      const targetPasses=pp? Math.max(1,Math.round(loops||2)) : 1;
+      this.loop=pp; // ping-pong export keeps the bounce machinery (and its crossfades) live
+      this.xf={active:false,pos:0,dir:1,t:0,hops:1};
+      this.bounce=1;
+      this.tail=this.tail.map(t=>new Float32Array(t.length));
+      this.queue=this.queue.map(()=>new Float32Array(0));
+      this.qRead=0;
+      const startPos=this.loopStart*this.srcLen;
+      const endPos=Math.min(this.srcLen-1,this.loopEnd*this.srcLen);
+      this.pos=this.reverse? Math.max(startPos,endPos-1) : startPos;
+      const span=Math.max(1,endPos-startPos);
+      const chunks=this.queue.map(()=>[]);
+      const posLog=[];
+      const maxHops=Math.ceil(3600*this.sampleRate/this.half); // 1-hour hard cap
+      let hops=0, passCount=0, prevBounce=1;
+      const done=pp
+        ? ()=>passCount>=targetPasses
+        : ()=> this.reverse? this.pos<=startPos : this.pos>=endPos;
+      while(!done()&&hops<maxHops){
+        this.genHop();
+        if(pp&&this.bounce!==prevBounce){ passCount++; prevBounce=this.bounce; }
+        posLog.push(this.pos);
+        for(let c=0;c<this.queue.length;c++){
+          chunks[c].push(this.queue[c]);
+          this.queue[c]=new Float32Array(0);
+        }
+        this.qRead=0;
+        hops++;
+        if((hops&31)===0){
+          let frac;
+          if(pp){
+            const eDir=(this.reverse?-1:1)*this.bounce;
+            const inPass=Math.max(0,Math.min(span, eDir>0? this.pos-startPos : endPos-this.pos));
+            frac=(passCount*span+inPass)/(targetPasses*span);
+          } else {
+            frac=Math.abs(this.pos-(this.reverse?endPos:startPos))/span;
+          }
+          progress(Math.min(1,frac));
+          await new Promise(r=>setTimeout(r,0));
+        }
+      }
+      const total=chunks[0].reduce((a,b)=>a+b.length,0);
+      const channels=chunks.map(list=>{
+        const out=new Float32Array(total); let o=0;
+        for(const b of list){ out.set(b,o); o+=b.length; }
+        return out;
+      });
+      if(this.fx.binaural.enabled&&total>0){ // binaural post-pass with fresh Hilbert state
+        if(channels.length===1) channels.push(channels[0].slice());
+        this.bb={t:0,hl:makeHilbert(),hr:makeHilbert()};
+        const B=2048;
+        for(let o=0;o<total;o+=B){
+          const nB=Math.min(B,total-o);
+          this.pos=posLog[Math.min(posLog.length-1,Math.floor(o/this.half))];
+          this.doBinaural(channels[0].subarray(o,o+nB),channels[1].subarray(o,o+nB),nB);
+        }
+      }
+      return {channels,sr:this.sampleRate};
+    } finally {
+      this.pos=save.pos; this.bounce=save.bounce; this.loop=save.loop; this.xf=save.xf;
+      this.tail=save.tails; this.queue=save.queues; this.qRead=save.qRead; this.bb=save.bb;
+      this.rendering=false;
+    }
   },
   /* create the audio graph with explicit error checks. Returns false on failure. */
   initAudio(){
@@ -1143,6 +1260,8 @@ const ui = {
       if(engine.pingpong&&!engine.loop) e.loop.click(); // ping-pong implies looping
     };
     e.revBtn.onclick=()=>{ engine.reverse=!engine.reverse; e.revBtn.setAttribute('aria-pressed',engine.reverse); };
+    e.exportBtn=document.getElementById('exportBtn');
+    e.exportBtn.onclick=()=>this.exportAudio();
     e.xfade.oninput=()=>{
       const ms=+e.xfade.value;
       engine.xfadeTime=ms/1000;
@@ -1239,6 +1358,53 @@ const ui = {
       e.status.textContent='could not decode '+f.name+' — 32-bit float or RF64 WAVs often fail; try 16/24-bit PCM, MP3, or M4A';
       console.error(err);
     }
+  },
+  async exportAudio(){
+    const e=this.els;
+    if(!engine.src){ e.status.textContent='load a sample before exporting'; return; }
+    if(engine.rendering) return;
+    // estimate the stretched output length (loop region × stretch × avg envelope)
+    const span=(engine.loopEnd-engine.loopStart)*engine.duration;
+    let mult=1;
+    if(engine.fx.stretchMul.enabled){
+      let s=0;
+      for(let i=0;i<=100;i++){
+        const x=engine.loopStart+(engine.loopEnd-engine.loopStart)*i/100;
+        s+=Math.pow(8,2*engine.envLerp(engine.fx.stretchMul.points,x)-1);
+      }
+      mult=s/101;
+    }
+    const depth=+document.getElementById('bitDepth').value===16?16:24;
+    const loops=engine.pingpong? Math.max(1,+document.getElementById('ppLoops').value||2) : 1;
+    const est=span*engine.stretch*mult*loops;
+    if(est>3600){
+      alert('Estimated output is over an hour ('+this.fmt(est)+'). Reduce the stretch, shorten the loop region, or lower the ping-pong passes before exporting.');
+      return;
+    }
+    if(est>900&&!confirm('Estimated output ≈ '+this.fmt(est)+'. Rendering may take a while and use significant memory. Continue?')) return;
+    const wasPlaying=engine.playing;
+    engine.playing=false; this.syncPlay();
+    e.exportBtn.disabled=true;
+    try{
+      const {channels,sr}=await engine.renderOffline(p=>{
+        e.status.textContent='rendering… '+Math.round(p*100)+'%';
+      },loops);
+      if(!channels[0].length) throw new Error('nothing rendered — check the loop region');
+      e.status.textContent='encoding '+depth+'-bit WAV…';
+      await new Promise(r=>setTimeout(r,10));
+      const blob=new Blob([encodeWav(channels,sr,depth)],{type:'audio/wav'});
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);
+      a.download='paulstretch-'+engine.stretch.toFixed(1)+'x'+(engine.pingpong?'-pp'+loops:'')+'-'+depth+'bit.wav';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+      e.status.textContent='exported '+this.fmt(channels[0].length/sr)+' of stretched audio ('+depth+'-bit)';
+    }catch(err){
+      e.status.textContent='export failed: '+err.message;
+      console.error(err);
+    }
+    e.exportBtn.disabled=false;
+    engine.playing=wasPlaying&&false; // stay paused after export
   },
   loadDemo(){
     const e=this.els;
