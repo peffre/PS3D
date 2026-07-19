@@ -1008,7 +1008,7 @@ const engine = {
 ============================================================ */
 const viz = {
   renderer:null, scene:null, camera:null, terrain:null, beam:null, stars:null,
-  yaw:.0, pitch:.42, dist:34, fitDist:34, target:null,
+  yaw:Math.PI/6, pitch:.466, dist:34, fitDist:34, target:null,
   W:26, D:14, cols:400, rows:176, raycaster:null, mouse:null, freqData:null,
   init(){
     const c=document.getElementById('stage');
@@ -1056,7 +1056,10 @@ const viz = {
     const tanV=Math.tan(fovV/2);
     const tanH=tanV*this.camera.aspect;
     const d=Math.max(sphere.radius/tanV, sphere.radius/tanH)*1.15;
-    this.fitDist=d; this.dist=d;
+    this.fitDist=d;
+    this.dist=d*.35;        // default zoom: 2× fit, then 30% closer
+    this.yaw=Math.PI/6;     // default angle: 30° to the right
+    this.pitch=.466;        // camera height raised 10% (sin .466 ≈ 1.1 × sin .42)
     this.camera.updateProjectionMatrix();
   },
   /* build terrain from source audio: cols time-slices × rows log-freq bins */
@@ -1171,7 +1174,7 @@ const viz = {
       }
       down=false;
     });
-    c.addEventListener('wheel',e=>{e.preventDefault();this.dist=Math.max(this.fitDist*.35,Math.min(this.fitDist*2.5,this.dist+e.deltaY*.02));},{passive:false});
+    c.addEventListener('wheel',e=>{e.preventDefault();this.dist=Math.max(this.fitDist*.15,Math.min(this.fitDist*2.5,this.dist+e.deltaY*.02));},{passive:false});
   },
   animate(){
     requestAnimationFrame(()=>this.animate());
