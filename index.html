@@ -199,6 +199,7 @@
     <p><strong>Spectral DSP</strong> — pitch &amp; frequency shift, octave mixer, harmonics, spread, filter, compressor, free filter, stretch envelope &amp; binaural beats ported to JavaScript from ProcessedStretch.cpp, BinauralBeats.cpp and FreeEdit by Paul Nasca</p>
     <p><strong>Hilbert transformer</strong> — allpass filter coefficients by Olli Niemitalo</p>
     <p><strong>Source consulted</strong> — mirror at <a href="https://github.com/brianloveswords/paulstretch" target="_blank" rel="noopener">github.com/brianloveswords/paulstretch</a></p>
+    <p><strong>Data visualization and playback modifications</strong> — Kurt Kurasaki</p>
     <p><strong>Libraries &amp; platform</strong> — three.js r128 (MIT License) · Web Audio API · WebGL</p>
     <p><strong>Type</strong> — Syne &amp; JetBrains Mono via Google Fonts (SIL Open Font License)</p>
     <p><strong>JavaScript port, interface &amp; 3D visualization</strong> — built with Claude by Anthropic · the ported DSP remains under GPL v2</p>
@@ -787,6 +788,7 @@ const engine = {
     if(dir>0 && this.pos>=endPos){
       if(!this.loop){ this.pos=endPos; this.playing=false; ui.syncPlay(); }
       else{
+        this.wrapCount=(this.wrapCount|0)+1;
         this.startXfade(this.pos,dir);
         if(this.pingpong){ this.bounce*=-1; this.pos=endPos-(this.pos-endPos); }
         else this.pos=startPos+(this.pos-endPos);
@@ -794,6 +796,7 @@ const engine = {
     } else if(dir<0 && this.pos<=startPos){
       if(!this.loop){ this.pos=startPos; this.playing=false; ui.syncPlay(); }
       else{
+        this.wrapCount=(this.wrapCount|0)+1;
         this.startXfade(this.pos,dir);
         if(this.pingpong){ this.bounce*=-1; this.pos=startPos+(startPos-this.pos); }
         else this.pos=endPos-(startPos-this.pos);
@@ -838,7 +841,10 @@ const engine = {
     try{
       const pp=this.pingpong;
       const targetPasses=pp? Math.max(1,Math.round(loops||2)) : 1;
-      this.loop=pp; // ping-pong export keeps the bounce machinery (and its crossfades) live
+      // plain-loop export renders through the wrap so the crossfade back to the
+      // start is included — the resulting file loops seamlessly
+      const wantLoopTail=!pp && save.loop && this.xfadeTime>0.001;
+      this.loop=pp||wantLoopTail;
       this.xf={active:false,pos:0,dir:1,t:0,hops:1};
       this.bounce=1;
       this.tail=this.tail.map(t=>new Float32Array(t.length));
@@ -851,13 +857,25 @@ const engine = {
       const chunks=this.queue.map(()=>[]);
       const posLog=[];
       const maxHops=Math.ceil(3600*this.sampleRate/this.half); // 1-hour hard cap
-      let hops=0, passCount=0, prevBounce=1;
+      const tailCap=Math.ceil(this.xfadeTime*2*this.sampleRate/this.half)+2; // guard: fade longer than the loop
+      const EXTRA=4; // continuation hops rendered past the fade to blend the rotation join
+      this.wrapCount=0;
+      let hops=0, passCount=0, prevBounce=1, wrapped=false, tailHops=0, fadeHops=0, extraHops=0;
       const done=pp
-        ? ()=>passCount>=targetPasses
-        : ()=> this.reverse? this.pos<=startPos : this.pos>=endPos;
+        ? ()=>passCount>=targetPasses&&(!this.xf.active||tailHops>=tailCap)
+        : wantLoopTail
+          ? ()=>wrapped&&((!this.xf.active&&extraHops>=EXTRA)||fadeHops>=tailCap)
+          : ()=> this.reverse? this.pos<=startPos : this.pos>=endPos;
       while(!done()&&hops<maxHops){
+        const xfWasActive=this.xf.active;
         this.genHop();
         if(pp&&this.bounce!==prevBounce){ passCount++; prevBounce=this.bounce; }
+        const justWrapped=wantLoopTail&&!wrapped&&this.wrapCount>0;
+        if(justWrapped) wrapped=true;
+        if(wantLoopTail&&wrapped&&!justWrapped){
+          if(xfWasActive) fadeHops++; else extraHops++;
+        }
+        if(pp&&passCount>=targetPasses) tailHops++;
         posLog.push(this.pos);
         for(let c=0;c<this.queue.length;c++){
           chunks[c].push(this.queue[c]);
@@ -870,7 +888,9 @@ const engine = {
           if(pp){
             const eDir=(this.reverse?-1:1)*this.bounce;
             const inPass=Math.max(0,Math.min(span, eDir>0? this.pos-startPos : endPos-this.pos));
-            frac=(passCount*span+inPass)/(targetPasses*span);
+            frac=(Math.min(passCount,targetPasses)*span+inPass)/(targetPasses*span);
+          } else if(wrapped){
+            frac=1;
           } else {
             frac=Math.abs(this.pos-(this.reverse?endPos:startPos))/span;
           }
@@ -892,6 +912,28 @@ const engine = {
           const nB=Math.min(B,total-o);
           this.pos=posLog[Math.min(posLog.length-1,Math.floor(o/this.half))];
           this.doBinaural(channels[0].subarray(o,o+nB),channels[1].subarray(o,o+nB),nB);
+        }
+      }
+      // Rotate loop exports so the file OPENS with the crossfade-in.
+      // Rendered layout: [pass][fade][EXTRA continuation]. The join between the
+      // fade's grain chain and the pass's grain chain is blended over the EXTRA
+      // region with equal-power weights — a hard splice between two random-phase
+      // overlap-add chains would click even with matching source content.
+      if(wantLoopTail&&fadeHops>0&&total>0){
+        const F=fadeHops*this.half, E=extraHops*this.half;
+        const T=total-F-E;
+        if(T>F+E){
+          for(let c=0;c<channels.length;c++){
+            const r=channels[c];
+            const out=new Float32Array(T);
+            out.set(r.subarray(T,T+F),0);        // the crossfade, now at the head
+            for(let i=0;i<E;i++){                 // blended join into the pass
+              const w=(i+.5)/E, a=Math.cos(w*Math.PI/2), b=Math.sin(w*Math.PI/2);
+              out[F+i]=r[T+F+i]*a + r[F+i]*b;
+            }
+            out.set(r.subarray(F+E,T),F+E);      // remainder of the pass
+            channels[c]=out;
+          }
         }
       }
       return {channels,sr:this.sampleRate};
