@@ -185,7 +185,7 @@
   <h2>Stretch a sound into deep time</h2>
   <p>Drop an audio file anywhere, or choose one below. Paulstretch smears its spectrum across minutes — scrub the terrain to wander through the frozen sound.</p>
   <button id="pick">Choose audio file</button>
-  <input type="file" id="file" accept="audio/*" hidden>
+  <input type="file" id="file" accept="audio/*,.wav,.wave,.mp3,.m4a,.aac,.aiff,.aif,.flac,.ogg,.oga,.opus,.caf,.mp4,.webm" hidden>
   <div id="credits">
     <div class="credits-rule"></div>
     <p><strong>Algorithm &amp; original software</strong> — Paulstretch (Paul's Extreme Sound Stretch), © 2006–2011 Paul Nasca · <a href="https://hypermammut.sourceforge.net/paulstretch/" target="_blank" rel="noopener">hypermammut.sourceforge.net/paulstretch</a> · GNU GPL v2</p>
@@ -936,6 +936,14 @@ const ui = {
       loopstart:$('loopstart'),loopend:$('loopend'),loopregion:$('loopregion'),subticks:$('subticks')};
     const e=this.els;
     e.pick.onclick=()=>e.file.click();
+    // iOS fallback: some files carry no type metadata and get greyed out by the
+    // picker's filter. Long-press (or right-click) opens an unfiltered dialog.
+    let holdT=null;
+    const openUnfiltered=()=>{ e.file.removeAttribute('accept'); e.file.click();
+      setTimeout(()=>e.file.setAttribute('accept','audio/*,.wav,.wave,.mp3,.m4a,.aac,.aiff,.aif,.flac,.ogg,.oga,.opus,.caf,.mp4,.webm'),1200); };
+    e.pick.addEventListener('contextmenu',ev=>{ev.preventDefault();openUnfiltered();});
+    e.pick.addEventListener('touchstart',()=>{ holdT=setTimeout(openUnfiltered,600); },{passive:true});
+    ['touchend','touchmove','touchcancel'].forEach(t=>e.pick.addEventListener(t,()=>clearTimeout(holdT),{passive:true}));
     e.file.onchange=()=>{ if(e.file.files[0]) this.loadFile(e.file.files[0]); };
     ['dragover','dragenter'].forEach(ev=>document.addEventListener(ev,x=>{x.preventDefault();e.drop.classList.remove('hidden');e.drop.classList.add('armed');}));
     document.addEventListener('dragleave',x=>{ if(!x.relatedTarget) e.drop.classList.remove('armed'); });
@@ -1079,7 +1087,7 @@ const ui = {
       engine.playing=true; this.syncPlay();
       if(engine.ctx.state==='suspended') await engine.ctx.resume();
     }catch(err){
-      e.status.textContent='could not decode that file — try WAV, MP3, OGG, or FLAC';
+      e.status.textContent='could not decode '+f.name+' — 32-bit float or RF64 WAVs often fail; try 16/24-bit PCM, MP3, or M4A';
       console.error(err);
     }
   },
