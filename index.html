@@ -732,16 +732,53 @@ const engine = {
   scrub(frac){
     this.pos=Math.max(0,Math.min(.999,frac))*this.srcLen;
   },
-  async load(arrayBuffer){
-    if(!this.ctx){
-      this.ctx=new (window.AudioContext||window.webkitAudioContext)();
-      this.node=this.ctx.createScriptProcessor(2048,0,2);
+  /* create the audio graph with explicit error checks. Returns false on failure. */
+  initAudio(){
+    if(this.ctx) return true;
+    try{
+      const AC=window.AudioContext||window.webkitAudioContext;
+      if(!AC) throw new Error('Web Audio API not available in this browser');
+      this.ctx=new AC();
+      // Safari/iOS: a ScriptProcessor with ZERO inputs never fires onaudioprocess.
+      // Give it one input fed by a silent source so WebKit keeps pulling it.
+      this.node=this.ctx.createScriptProcessor(2048,1,2);
       this.node.onaudioprocess=this.process.bind(this);
+      try{
+        this.silence=this.ctx.createConstantSource();
+        this.silence.offset.value=0;
+        this.silence.connect(this.node);
+        this.silence.start();
+      }catch(_){ // very old WebKit: muted oscillator instead
+        const osc=this.ctx.createOscillator(), g=this.ctx.createGain();
+        g.gain.value=0; osc.connect(g); g.connect(this.node); osc.start();
+      }
       this.gain=this.ctx.createGain(); this.gain.gain.value=.8;
       this.analyser=this.ctx.createAnalyser(); this.analyser.fftSize=256;
       this.node.connect(this.gain); this.gain.connect(this.analyser); this.analyser.connect(this.ctx.destination);
+      return true;
+    }catch(err){
+      console.error('Audio init failed:',err);
+      const s=document.getElementById('status');
+      if(s) s.textContent='audio init failed: '+err.message;
+      this.ctx=null;
+      return false;
     }
-    const buf=await this.ctx.decodeAudioData(arrayBuffer);
+  },
+  /* resume must happen inside a user gesture on iOS — call from click/touch handlers */
+  async ensureRunning(){
+    if(!this.ctx) return false;
+    if(this.ctx.state!=='running'){
+      try{ await this.ctx.resume(); }catch(err){ console.error('resume failed:',err); }
+    }
+    return this.ctx.state==='running';
+  },
+  async load(arrayBuffer){
+    if(!this.initAudio()) throw new Error('Web Audio unavailable');
+    // callback-form wrapper: promise-form decodeAudioData is missing on older Safari
+    const buf=await new Promise((res,rej)=>{
+      const p=this.ctx.decodeAudioData(arrayBuffer,res,rej);
+      if(p&&p.then) p.then(res,rej);
+    });
     const ch=Math.min(2,buf.numberOfChannels);
     this.src=[]; for(let c=0;c<ch;c++) this.src.push(buf.getChannelData(c).slice());
     this.srcLen=buf.length; this.sampleRate=buf.sampleRate; this.duration=buf.duration;
@@ -935,7 +972,13 @@ const ui = {
       playhead:$('playhead'),clock:$('timeclock'),
       loopstart:$('loopstart'),loopend:$('loopend'),loopregion:$('loopregion'),subticks:$('subticks')};
     const e=this.els;
-    e.pick.onclick=()=>e.file.click();
+    // create + unlock the AudioContext synchronously inside real gestures:
+    // after an await, iOS no longer honors resume(), so it must happen here
+    const primeAudio=()=>{ if(engine.initAudio()&&engine.ctx.state==='suspended') engine.ctx.resume().catch(()=>{}); };
+    e.pick.onclick=()=>{ primeAudio(); e.file.click(); };
+    const unlock=()=>{ if(engine.ctx&&engine.ctx.state==='suspended') engine.ctx.resume().catch(()=>{}); };
+    document.addEventListener('pointerdown',unlock,true);
+    document.addEventListener('touchend',unlock,true);
     // iOS fallback: some files carry no type metadata and get greyed out by the
     // picker's filter. Long-press (or right-click) opens an unfiltered dialog.
     let holdT=null;
@@ -950,11 +993,15 @@ const ui = {
     document.addEventListener('drop',x=>{
       x.preventDefault(); e.drop.classList.remove('armed');
       const f=x.dataTransfer.files[0];
-      if(f) this.loadFile(f); else if(engine.src) e.drop.classList.add('hidden');
+      if(f){ if(engine.initAudio()&&engine.ctx.state==='suspended')engine.ctx.resume().catch(()=>{}); this.loadFile(f); }
+      else if(engine.src) e.drop.classList.add('hidden');
     });
     e.play.onclick=async()=>{
       if(!engine.src)return;
-      if(engine.ctx.state==='suspended') await engine.ctx.resume();
+      const ok=await engine.ensureRunning();
+      if(!ok&&!engine.playing){
+        e.status.textContent='audio blocked — tap play again (on iPhone, check the silent-mode switch)';
+      }
       engine.playing=!engine.playing; this.syncPlay();
     };
     e.stretch.oninput=()=>{ engine.stretch=this.stretchFromSlider(+e.stretch.value); e.stretchVal.textContent=engine.stretch.toFixed(1)+'×'; };
@@ -1078,14 +1125,12 @@ const ui = {
         const d=buf.getChannelData(c);
         for(let i=0;i<buf.length;i++) mono[i]+=d[i]/Math.min(2,buf.numberOfChannels);
       }
-      viz.build(mono,buf.sampleRate);
+      if(viz.renderer) viz.build(mono,buf.sampleRate);
       this.drawWave(mono);
       e.drop.classList.add('hidden');
       e.console.hidden=false;
-      viz.fitCamera(); // console is now visible — refit with its real height
-      e.status.textContent=f.name+' · '+buf.sampleRate+'Hz · '+this.fmt(buf.duration);
-      engine.playing=true; this.syncPlay();
-      if(engine.ctx.state==='suspended') await engine.ctx.resume();
+      e.status.textContent=f.name+' · '+buf.sampleRate+'Hz · '+this.fmt(buf.duration)+' · ready — press play';
+      engine.playing=false; this.syncPlay();
     }catch(err){
       e.status.textContent='could not decode '+f.name+' — 32-bit float or RF64 WAVs often fail; try 16/24-bit PCM, MP3, or M4A';
       console.error(err);
@@ -1130,8 +1175,25 @@ const ui = {
   }
 };
 
-viz.init();
-ui.init();
+/* ============================================================
+   BOOT — initialize with explicit error surfacing
+============================================================ */
+(function boot(){
+  const status=document.getElementById('status');
+  try{
+    if(typeof THREE==='undefined') throw new Error('three.js failed to load — check your connection');
+    viz.init();
+  }catch(err){
+    console.error('3D init failed:',err);
+    if(status) status.textContent='3D disabled ('+err.message+') — audio still works';
+  }
+  try{
+    ui.init();
+  }catch(err){
+    console.error('UI init failed:',err);
+    if(status) status.textContent='init error: '+err.message;
+  }
+})();
 </script>
 </body>
 </html>
