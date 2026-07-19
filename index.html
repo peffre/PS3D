@@ -75,6 +75,12 @@
     border:none;border-radius:999px;padding:12px 26px;cursor:pointer;letter-spacing:.08em;
   }
   #pick:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+  #demo{
+    font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.08em;
+    color:var(--text);background:none;border:1px solid rgba(139,92,255,.5);
+    border-radius:999px;padding:10px 22px;cursor:pointer;transition:background .2s,border-color .2s;
+  }
+  #demo:hover{background:rgba(139,92,255,.18);border-color:var(--violet)}
   #dropzone.armed{background:rgba(45,226,255,.10)}
 
   /* console */
@@ -185,6 +191,7 @@
   <h2>Stretch a sound into deep time</h2>
   <p>Drop an audio file anywhere, or choose one below. Paulstretch smears its spectrum across minutes — scrub the terrain to wander through the frozen sound.</p>
   <button id="pick">Choose audio file</button>
+  <button id="demo">demo audio</button>
   <input type="file" id="file" accept="audio/*,.wav,.wave,.mp3,.m4a,.aac,.aiff,.aif,.flac,.ogg,.oga,.opus,.caf,.mp4,.webm" hidden>
   <div id="credits">
     <div class="credits-rule"></div>
@@ -420,6 +427,51 @@ function makeEnvEditor(id,pts,cfg){
   size();
   if(window.ResizeObserver) new ResizeObserver(size).observe(c);
   return {draw};
+}
+
+/* ============================================================
+   DEMO SOUND — synthesized at load time (no embedded file):
+   a detuned drone, a cascade of inharmonic bells, and a
+   noise swell. Harmonically rich on purpose — ideal stretch food.
+============================================================ */
+function synthDemo(ctx){
+  const sr=ctx.sampleRate, dur=8, n=Math.floor(sr*dur);
+  const buf=ctx.createBuffer(2,n,sr);
+  const L=buf.getChannelData(0), R=buf.getChannelData(1);
+  const partials=[1,2.76,5.40,8.93], pAmp=[1,.55,.28,.12]; // bell-like inharmonic series
+  const strike=(t0,f0,amp,pan,tau)=>{
+    const s0=Math.floor(t0*sr);
+    const len=Math.min(n-s0,Math.floor(sr*tau*6));
+    if(len<=0)return;
+    for(let k=0;k<partials.length;k++){
+      const f=f0*partials[k], a=amp*pAmp[k];
+      if(f>sr*.45)continue;
+      const w=2*Math.PI*f/sr, dk=Math.exp(-1/(tau*sr/(k+1)));
+      let ph=Math.random()*6.283, env=1;
+      for(let i=0;i<len;i++){
+        const v=Math.sin(ph)*a*env;
+        ph+=w; env*=dk;
+        L[s0+i]+=v*(1-pan); R[s0+i]+=v*pan;
+      }
+    }
+  };
+  strike(0,110,.5,.5,4);          // low drone
+  strike(.03,110.55,.35,.35,4);   // detuned twin for width
+  const notes=[220,261.6,329.6,392,440,523.3,659.3]; // rising bell cascade
+  notes.forEach((f,i)=>strike(.6+i*.85,f,.5,.2+.6*(i%2),1.4));
+  const t0=Math.floor(5.4*sr); let lp=0; // shimmering swell into the tail
+  for(let i=t0;i<n;i++){
+    const t=(i-t0)/(n-t0);
+    const env=Math.pow(Math.sin(Math.PI*Math.min(1,t*1.15)),2)*.22;
+    const w=Math.random()*2-1;
+    lp+=.02*(w-lp);
+    L[i]+=(w-lp)*env; R[i]+=(Math.random()*2-1-lp)*env;
+  }
+  let peak=0;
+  for(let i=0;i<n;i++){ const a=Math.abs(L[i]),b=Math.abs(R[i]); if(a>peak)peak=a; if(b>peak)peak=b; }
+  const g=peak>0?.85/peak:1;
+  for(let i=0;i<n;i++){ L[i]*=g; R[i]*=g; }
+  return buf;
 }
 
 /* ============================================================
@@ -779,6 +831,9 @@ const engine = {
       const p=this.ctx.decodeAudioData(arrayBuffer,res,rej);
       if(p&&p.then) p.then(res,rej);
     });
+    return this.setBuffer(buf);
+  },
+  setBuffer(buf){
     const ch=Math.min(2,buf.numberOfChannels);
     this.src=[]; for(let c=0;c<ch;c++) this.src.push(buf.getChannelData(c).slice());
     this.srcLen=buf.length; this.sampleRate=buf.sampleRate; this.duration=buf.duration;
@@ -870,6 +925,10 @@ const viz = {
     }
     const geo=new THREE.PlaneGeometry(W,D,cols-1,rows-1);
     geo.rotateX(-Math.PI/2);
+    // keep a scaled heightfield for the contour locator to sample
+    const hfData=new Float32Array(cols*rows);
+    for(let i=0;i<cols*rows;i++) hfData[i]=heights[i]/peak*5.2;
+    this.hf={data:hfData,cols,rows};
     const posAttr=geo.attributes.position;
     const colors=new Float32Array(posAttr.count*3);
     const cMag=new THREE.Color(0xff3d81), cVio=new THREE.Color(0x8b5cff),
@@ -895,21 +954,43 @@ const viz = {
     // wireframe ghost
     const wire=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0x2de2ff,wireframe:true,transparent:true,opacity:.1}));
     this.terrain.add(wire);
-    // playhead: glowing grid plane sweeping across the time axis
-    const gridD=D+2, gridH=7.5, cellsZ=12, cellsY=8;
-    const lpts=[];
-    for(let i=0;i<=cellsZ;i++){ const z=-gridD/2+i*gridD/cellsZ; lpts.push(0,0,z, 0,gridH,z); }
-    for(let j=0;j<=cellsY;j++){ const y=j*gridH/cellsY; lpts.push(0,y,-gridD/2, 0,y,gridD/2); }
-    const lg=new THREE.BufferGeometry();
-    lg.setAttribute('position',new THREE.Float32BufferAttribute(lpts,3));
-    this.beamMat=new THREE.LineBasicMaterial({color:0xffc857,transparent:true,opacity:.3,blending:THREE.AdditiveBlending,depthWrite:false});
-    const gridLines=new THREE.LineSegments(lg,this.beamMat);
-    this.beamFill=new THREE.Mesh(new THREE.PlaneGeometry(gridD,gridH).rotateY(Math.PI/2),
-      new THREE.MeshBasicMaterial({color:0xff3d81,transparent:true,opacity:.04,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide}));
-    this.beamFill.position.y=gridH/2;
+    // playhead locator: glowing amber line tracing the terrain's surface contour.
+    // Several stacked copies at small vertical offsets fake a soft bloom.
+    this.contourY=new Float32Array(rows);
     this.beam=new THREE.Group();
-    this.beam.add(gridLines); this.beam.add(this.beamFill);
+    this.beamLines=[];
+    const layers=[[0,1],[.06,.4],[-.06,.4],[.14,.16],[-.14,.16]];
+    for(const [off,base] of layers){
+      const lgeo=new THREE.BufferGeometry();
+      lgeo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(rows*3),3));
+      const lmat=new THREE.LineBasicMaterial({color:0xffb347,transparent:true,opacity:base,blending:THREE.AdditiveBlending,depthWrite:false});
+      const ln=new THREE.Line(lgeo,lmat);
+      ln.frustumCulled=false;
+      this.beam.add(ln);
+      this.beamLines.push({line:ln,off,base});
+    }
     this.scene.add(this.beam);
+    // second locator: ground timeline track along the bottom edge of the terrain
+    this.tlZ=D/2+.25;
+    const mkLine=(n,color,op,seg)=>{
+      const lgeo2=new THREE.BufferGeometry();
+      lgeo2.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));
+      const lmat2=new THREE.LineBasicMaterial({color,transparent:true,opacity:op,blending:THREE.AdditiveBlending,depthWrite:false});
+      const o=seg?new THREE.LineSegments(lgeo2,lmat2):new THREE.Line(lgeo2,lmat2);
+      o.frustumCulled=false;
+      this.beam.add(o);
+      return o;
+    };
+    this.tl={
+      track:mkLine(2,0x8a85b8,.35),        // full duration
+      post:mkLine(2,0xffb347,.95),          // playhead post
+      startTick:mkLine(2,0x2de2ff,.9),      // loop start (cyan)
+      endTick:mkLine(2,0xff3d81,.9),        // loop end (magenta)
+      subs:mkLine(16,0xe9e6ff,.3,true)      // 8 subdivision ticks
+    };
+    const ta=this.tl.track.geometry.attributes.position.array;
+    ta[0]=-W/2; ta[1]=.02; ta[2]=this.tlZ; ta[3]=W/2; ta[4]=.02; ta[5]=this.tlZ;
+    this.tl.track.geometry.attributes.position.needsUpdate=true;
     this.fitCamera();
   },
   bindInput(c){
@@ -940,17 +1021,49 @@ const viz = {
     const cy=Math.sin(this.pitch)*this.dist;
     this.camera.position.set(this.target.x+cx,this.target.y+cy,this.target.z+cz);
     this.camera.lookAt(this.target);
-    if(this.beam && engine.srcLen){
-      const f=engine.pos/engine.srcLen;
-      this.beam.position.x=-this.W/2+f*this.W;
+    if(this.beam && engine.srcLen && this.hf){
+      const f=Math.min(.9999,engine.pos/engine.srcLen);
       let pulse=1;
       if(engine.analyser){ engine.analyser.getByteFrequencyData(this.freqData);
         let s=0; for(let i=0;i<32;i++)s+=this.freqData[i];
-        pulse=1+(s/32/255)*1.4;
+        pulse=1+(s/32/255)*1.2;
       }
-      const base=engine.playing? .28:.14;
-      this.beamMat.opacity=Math.min(.7,base*pulse);
-      this.beamFill.material.opacity=Math.min(.1,.035*pulse);
+      // sample the terrain surface at the playhead's time slice
+      const {data,cols,rows}=this.hf;
+      const u=f*(cols-1), ix0=Math.min(cols-2,Math.floor(u)), t=u-ix0;
+      for(let j=0;j<rows;j++){
+        const r=rows-1-j;
+        this.contourY[j]=data[ix0*rows+r]*(1-t)+data[(ix0+1)*rows+r]*t;
+      }
+      const x=-this.W/2+f*this.W;
+      const dim=engine.playing?1:.45;
+      for(const {line,off,base} of this.beamLines){
+        const pos=line.geometry.attributes.position.array;
+        for(let j=0;j<rows;j++){
+          pos[j*3]=x;
+          pos[j*3+1]=this.contourY[j]+off+.03;
+          pos[j*3+2]=-this.D/2+j/(rows-1)*this.D;
+        }
+        line.geometry.attributes.position.needsUpdate=true;
+        line.material.opacity=Math.min(1,base*dim*pulse);
+      }
+      // ground timeline: playhead post, loop markers, subdivisions
+      if(this.tl){
+        const W=this.W, zTL=this.tlZ, y0=.02;
+        const xAt=fr=>-W/2+fr*W;
+        const setV=(o,i,vx,vy,vz)=>{const a=o.geometry.attributes.position.array;a[i*3]=vx;a[i*3+1]=vy;a[i*3+2]=vz;};
+        const upd=o=>o.geometry.attributes.position.needsUpdate=true;
+        setV(this.tl.post,0,x,y0,zTL); setV(this.tl.post,1,x,y0+.9,zTL); upd(this.tl.post);
+        const xs=xAt(engine.loopStart), xe=xAt(engine.loopEnd);
+        setV(this.tl.startTick,0,xs,y0,zTL); setV(this.tl.startTick,1,xs,y0+.6,zTL); upd(this.tl.startTick);
+        setV(this.tl.endTick,0,xe,y0,zTL); setV(this.tl.endTick,1,xe,y0+.6,zTL); upd(this.tl.endTick);
+        for(let i=1;i<9;i++){
+          const xf=xAt(engine.loopStart+(engine.loopEnd-engine.loopStart)*i/9);
+          setV(this.tl.subs,(i-1)*2,xf,y0,zTL); setV(this.tl.subs,(i-1)*2+1,xf,y0+.22,zTL);
+        }
+        upd(this.tl.subs);
+        this.tl.post.material.opacity=Math.min(1,.55*dim*pulse+.3);
+      }
     }
     if(this.stars) this.stars.rotation.y+=.0002;
     this.renderer.render(this.scene,this.camera);
@@ -976,6 +1089,8 @@ const ui = {
     // after an await, iOS no longer honors resume(), so it must happen here
     const primeAudio=()=>{ if(engine.initAudio()&&engine.ctx.state==='suspended') engine.ctx.resume().catch(()=>{}); };
     e.pick.onclick=()=>{ primeAudio(); e.file.click(); };
+    e.demo=document.getElementById('demo');
+    e.demo.onclick=()=>{ primeAudio(); this.loadDemo(); };
     const unlock=()=>{ if(engine.ctx&&engine.ctx.state==='suspended') engine.ctx.resume().catch(()=>{}); };
     document.addEventListener('pointerdown',unlock,true);
     document.addEventListener('touchend',unlock,true);
@@ -1119,22 +1234,39 @@ const ui = {
     e.status.textContent='decoding · '+f.name;
     try{
       const buf=await engine.load(await f.arrayBuffer());
-      // mono mix for visuals
-      const mono=new Float32Array(buf.length);
-      for(let c=0;c<Math.min(2,buf.numberOfChannels);c++){
-        const d=buf.getChannelData(c);
-        for(let i=0;i<buf.length;i++) mono[i]+=d[i]/Math.min(2,buf.numberOfChannels);
-      }
-      if(viz.renderer) viz.build(mono,buf.sampleRate);
-      this.drawWave(mono);
-      e.drop.classList.add('hidden');
-      e.console.hidden=false;
-      e.status.textContent=f.name+' · '+buf.sampleRate+'Hz · '+this.fmt(buf.duration)+' · ready — press play';
-      engine.playing=false; this.syncPlay();
+      this.afterLoad(buf,f.name);
     }catch(err){
       e.status.textContent='could not decode '+f.name+' — 32-bit float or RF64 WAVs often fail; try 16/24-bit PCM, MP3, or M4A';
       console.error(err);
     }
+  },
+  loadDemo(){
+    const e=this.els;
+    try{
+      if(!engine.initAudio())return;
+      e.status.textContent='synthesizing demo…';
+      const buf=engine.setBuffer(synthDemo(engine.ctx));
+      this.afterLoad(buf,'demo · bell cascade');
+    }catch(err){
+      e.status.textContent='demo synthesis failed: '+err.message;
+      console.error(err);
+    }
+  },
+  afterLoad(buf,name){
+    const e=this.els;
+    // mono mix for visuals
+    const chn=Math.min(2,buf.numberOfChannels);
+    const mono=new Float32Array(buf.length);
+    for(let c=0;c<chn;c++){
+      const d=buf.getChannelData(c);
+      for(let i=0;i<buf.length;i++) mono[i]+=d[i]/chn;
+    }
+    if(viz.renderer) viz.build(mono,buf.sampleRate);
+    this.drawWave(mono);
+    e.drop.classList.add('hidden');
+    e.console.hidden=false;
+    e.status.textContent=name+' · '+buf.sampleRate+'Hz · '+this.fmt(buf.duration)+' · ready — press play';
+    engine.playing=false; this.syncPlay();
   },
   drawWave(mono){
     const c=this.els.wave, dpr=Math.min(devicePixelRatio,2);
